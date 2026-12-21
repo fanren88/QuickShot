@@ -48,7 +48,11 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
             throw RecordingError.displayNotFound
         }
 
-        let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+        // 排除 QuickShot 自己的窗口：录制区域的红色边框线（RegionBorderWindow）
+        // 正好在选区边缘，不排除的话会录进视频四周
+        let filter = SCContentFilter(display: display,
+                                     excludingApplications: [SCRunningApplication.current],
+                                     exceptingWindows: [])
 
         let config = SCStreamConfiguration()
         let scale = screen.backingScaleFactor

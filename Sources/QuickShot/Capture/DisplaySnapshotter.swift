@@ -15,11 +15,17 @@ final class DisplaySnapshotter {
               let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw CaptureError.noPermission
         }
-        filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+        // 排除 QuickShot 自己的窗口（选区边框/工具栏等），否则边框线会
+        // 被拍进每一帧，拼接后在长图里形成规律的分割线
+        filter = SCContentFilter(display: display,
+                                 excludingApplications: [SCRunningApplication.current],
+                                 exceptingWindows: [])
         // 与屏幕物理像素一一对应，保证选区像素映射稳定
         configuration.width = Int(screen.frame.width * screen.backingScaleFactor)
         configuration.height = Int(screen.frame.height * screen.backingScaleFactor)
-        configuration.showsCursor = true
+        // 长截图不包含鼠标指针：指针固定在屏幕同一位置，
+        // 拍进去会在长图里反复出现（还会干扰帧匹配）
+        configuration.showsCursor = false
     }
 
     /// 截取整屏（物理像素尺寸）
