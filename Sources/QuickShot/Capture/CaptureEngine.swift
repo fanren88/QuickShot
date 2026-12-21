@@ -38,6 +38,13 @@ enum CaptureEngine {
         return content
     }
 
+    /// 找到 QuickShot 自身进程（采集时排除自身窗口用：边框/工具栏不入镜）
+    static func ownApplication(in content: SCShareableContent) -> SCRunningApplication? {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        return content.applications.first { $0.processID == pid }
+            ?? content.applications.first { $0.bundleIdentifier == Bundle.main.bundleIdentifier }
+    }
+
     /// 启动预热：已授权时提前建立与捕获服务的连接，消除首次截图的冷启动延迟
     static func warmUp() {
         guard CGPreflightScreenCaptureAccess() else { return }

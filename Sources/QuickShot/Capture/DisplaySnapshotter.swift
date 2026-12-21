@@ -17,8 +17,9 @@ final class DisplaySnapshotter {
         }
         // 排除 QuickShot 自己的窗口（选区边框/工具栏等），否则边框线会
         // 被拍进每一帧，拼接后在长图里形成规律的分割线
+        let exclusions = [CaptureEngine.ownApplication(in: content)].compactMap { $0 }
         filter = SCContentFilter(display: display,
-                                 excludingApplications: [SCRunningApplication.current],
+                                 excludingApplications: exclusions,
                                  exceptingWindows: [])
         // 与屏幕物理像素一一对应，保证选区像素映射稳定
         configuration.width = Int(screen.frame.width * screen.backingScaleFactor)
