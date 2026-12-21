@@ -94,6 +94,22 @@ fi
 
 echo "==> 完成: $APP"
 
-if [ "$OPEN_APP" = "--open" ]; then
+if [ "$OPEN_APP" = "--install" ]; then
+    # 安装到 /Applications（权威副本；聚焦/启动台从这里解析），并从那里启动
+    DEST="/Applications/QuickShot.app"
+    if [ -e "$DEST" ] && [ ! -f "$DEST/Contents/Info.plist" ]; then
+        echo "错误: $DEST 已存在且不是 QuickShot，中止安装" >&2
+        exit 1
+    fi
+    echo "==> 安装到 $DEST"
+    rm -rf "$DEST"
+    ditto "$APP" "$DEST"
+    LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    "$LSREG" -f "$DEST" >/dev/null 2>&1 || true
+    pkill -x QuickShot 2>/dev/null || true
+    sleep 1
+    open "$DEST"
+    echo "==> 已从 /Applications 启动"
+elif [ "$OPEN_APP" = "--open" ]; then
     open "$APP"
 fi

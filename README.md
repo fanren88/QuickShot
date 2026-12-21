@@ -21,8 +21,11 @@ App 为菜单栏常驻（不占 Dock），首次使用需在系统设置授权�
 ## 构建与运行
 
 ```bash
-# 生成 build/QuickShot.app 并直接打开
-./Scripts/build-app.sh release --open
+# 推荐：构建 + 安装到 /Applications 并启动（聚焦/启动台从权威副本解析）
+./Scripts/build-app.sh release --install
+
+# 仅构建（不安装）
+./Scripts/build-app.sh release
 ```
 
 依赖：macOS 13+（录屏需 macOS 15、滚动长截图需 macOS 14）、Swift 5.9+（Command Line Tools 即可，无需完整 Xcode）。
@@ -35,8 +38,14 @@ App 为菜单栏常驻（不占 Dock），首次使用需在系统设置授权�
 
 开启录屏麦克风时，系统还会单独弹一次麦克风授权。
 
-> 注意：本 App 使用 ad-hoc 签名，重新编译后系统可能视为「新应用」要求重新授权。
-> 如需避免，可用自己的证书替换 `Scripts/build-app.sh` 最后一步的 `codesign --sign -`。
+> **关于签名与「正在打开」验证**：本 App 使用 Apple Development 证书签名（屏幕录制权限
+> 在重编译后保持有效），但该证书未经 Apple 公证，从聚焦/启动台/访达启动时 macOS 会
+> 每次显示「正在打开」验证框——这是对未公证 App 的正常行为，等待几秒即可，不影响使用。
+> 彻底消除需要加入 Apple 开发者计划（$99/年）做公证。日常建议在菜单栏勾选「开机自动启动」，
+> 无需手动打开 App，验证框就不会再出现在日常使用里。
+>
+> **为什么用开发者证书而不是 ad-hoc**：ad-hoc 签名没有固定身份，每次重新编译后
+> 屏幕录制权限都会失效；开发者证书身份稳定，授权一次长期有效。
 
 ## 各功能操作
 

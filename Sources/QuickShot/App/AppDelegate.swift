@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ServiceManagement
 
 /// 状态栏图标（程序化绘制，模板样式）
 enum StatusIcon {
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var recordMenuItem: NSMenuItem?
     private var longCaptureMenuItem: NSMenuItem?
+    private var autoLaunchMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
@@ -115,6 +117,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         longCaptureMenuItem = longCapture
 
         menu.addItem(.separator())
+
+        let autoLaunch = NSMenuItem(title: "开机自动启动", action: #selector(toggleAutoLaunch), keyEquivalent: "")
+        autoLaunch.target = self
+        menu.addItem(autoLaunch)
+        autoLaunchMenuItem = autoLaunch
 
         let color = NSMenuItem(title: "取色", action: #selector(pickColor), keyEquivalent: "")
         color.target = self
@@ -206,6 +213,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func toggleAutoLaunch() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+        } catch {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "设置开机自启动失败"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
     @objc private func pickColor() {
         colorPicker.begin()
     }
@@ -262,5 +286,6 @@ extension AppDelegate: NSMenuDelegate {
         } else {
             longCaptureMenuItem?.title = "滚动长截图（需 macOS 14）"
         }
+        autoLaunchMenuItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 }
