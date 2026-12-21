@@ -188,7 +188,7 @@ final class LongCaptureBarView: NSStackView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been supported") }
 
     func update(height: Int, segments: Int) {
-        statusLabel.stringValue = "在框内向下滚动 · 已拼接 \(height) px · \(segments) 段"
+        statusLabel.stringValue = "向下滚动 · 已拼接 \(height) px · 完成请点 ✓（或再按 ⌥⇧L）"
     }
 
     @objc private func finishTapped() { onFinish?() }
