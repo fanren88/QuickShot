@@ -1,0 +1,99 @@
+#!/bin/bash
+# QuickShot 打包脚本：构建 release 二进制 → 组装 QuickShot.app（图标/Info.plist）→ ad-hoc 签名
+# 用法: ./Scripts/build-app.sh [debug|release] [--open]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+CONFIG="${1:-release}"
+OPEN_APP="${2:-}"
+
+echo "==> swift build -c $CONFIG"
+swift build -c "$CONFIG"
+BIN=".build/$CONFIG/QuickShot"
+
+APP_DIR="build"
+APP="$APP_DIR/QuickShot.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+echo "==> 拷贝二进制"
+cp "$BIN" "$APP/Contents/MacOS/QuickShot"
+
+echo "==> 生成 Info.plist"
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleExecutable</key>
+    <string>QuickShot</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.azure.quickshot</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>QuickShot</string>
+    <key>CFBundleDisplayName</key>
+    <string>QuickShot</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>QuickShot 录屏开启麦克风时需要访问麦克风，用于把您的声音录进视频。</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>QuickShot</string>
+    <key>NSSupportsAutomaticTermination</key>
+    <false/>
+    <key>NSSupportsSuddenTermination</key>
+    <false/>
+</dict>
+</plist>
+PLIST
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+echo "==> 生成图标"
+ICONSET_DIR="$APP_DIR/AppIcon.iconset"
+rm -rf "$ICONSET_DIR"
+mkdir -p "$ICONSET_DIR"
+if [ ! -f "$APP_DIR/icon_1024.png" ]; then
+    swift Scripts/gen_icon.swift "$APP_DIR/icon_1024.png"
+fi
+for size in 16 32 64 128 256 512; do
+    sips -z $size $size "$APP_DIR/icon_1024.png" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z $double $double "$APP_DIR/icon_1024.png" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
+done
+cp "$APP_DIR/icon_1024.png" "$ICONSET_DIR/icon_512x512@2x.png"
+iconutil -c icns "$ICONSET_DIR" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET_DIR"
+
+echo "==> 签名"
+# 优先使用稳定的开发者证书（重编译后身份不变，屏幕录制权限不会失效）；
+# 没有证书时回退 ad-hoc（每次重编译都需重新授权屏幕录制）。
+IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
+    | grep -m1 -E '"Apple (Development|Application)' \
+    | sed 's/^ *[0-9]*) [A-F0-9]* "//; s/"$//')
+if [ -n "$IDENTITY" ]; then
+    echo "    使用证书: $IDENTITY"
+    codesign --force --sign "$IDENTITY" "$APP"
+else
+    echo "    ⚠️  未找到开发者证书，使用 ad-hoc 签名（重编译后屏幕录制权限会失效）"
+    codesign --force --sign - "$APP"
+fi
+
+echo "==> 完成: $APP"
+
+if [ "$OPEN_APP" = "--open" ]; then
+    open "$APP"
+fi

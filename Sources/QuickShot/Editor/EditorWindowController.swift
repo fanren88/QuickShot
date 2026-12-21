@@ -1,0 +1,404 @@
+import AppKit
+import Carbon.HIToolbox
+
+enum EditorOutcome {
+    case finished   // 复制/保存/贴图完成
+    case cancelled  // 用户取消
+}
+
+/// 标注编辑器：浮在冻结背景之上的窗口，含工具栏与动作栏
+@MainActor
+final class EditorWindowController {
+
+    static let shared = EditorWindowController()
+
+    private var window: EditorWindow?
+    private var contentView: EditorContentView?
+    private var completion: ((EditorOutcome) -> Void)?
+    private var keyMonitor: Any?
+    private var baseImage: CGImage?
+
+    // 工具栏元素引用
+    private var toolButtons: [AnnotationTool: NSButton] = [:]
+    private var swatchButtons: [SwatchButton] = []
+    private var widthControl: NSSegmentedControl?
+    private var undoButton: NSButton?
+    private var redoButton: NSButton?
+
+    // MARK: - 展示
+
+    func present(baseImage: CGImage,
+                  displayScale: CGFloat,
+                  selectionGlobalRect: CGRect,
+                  completion: @escaping (EditorOutcome) -> Void) {
+        if window != nil {
+            finish(.cancelled)
+        }
+        self.baseImage = baseImage
+
+        let canvas = CanvasView(baseImage: baseImage, canvasSize: selectionGlobalRect.size)
+        canvas.color = .red
+        canvas.tool = .arrow
+        canvas.onDocumentChanged = { [weak self] in
+            self?.refreshUndoState()
+        }
+        let content = EditorContentView(canvas: canvas, controller: self)
+
+        let editor = EditorWindow(contentRect: selectionGlobalRect,
+                                  styleMask: [.borderless],
+                                  backing: .buffered,
+                                  defer: false)
+        editor.contentView = content
+        editor.backgroundColor = .clear
+        editor.isOpaque = true
+        editor.hasShadow = false
+        editor.level = NSWindow.Level(rawValue: 550)
+        editor.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+
+        self.window = editor
+        self.contentView = content
+        self.completion = completion
+
+        editor.makeKeyAndOrderFront(nil)
+        editor.makeFirstResponder(canvas)
+        installMonitor()
+    }
+
+    private var canvas: CanvasView? { contentView?.canvas }
+
+    // MARK: - 结束
+
+    private func finish(_ outcome: EditorOutcome) {
+        removeMonitor()
+        window?.orderOut(nil)
+        window = nil
+        contentView = nil
+        toolButtons.removeAll()
+        swatchButtons.removeAll()
+        widthControl = nil
+        undoButton = nil
+        redoButton = nil
+        baseImage = nil
+        completion?(outcome)
+        completion = nil
+    }
+
+    // MARK: - 快捷键
+
+    private func installMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            // 文字输入时全部放行
+            if window.firstResponder is NSTextView { return event }
+            guard let canvas = self.canvas else { return event }
+
+            switch event.keyCode {
+            case UInt16(kVK_Escape):
+                self.cancelAction()
+                return nil
+            case UInt16(kVK_Return), UInt16(kVK_ANSI_KeypadEnter):
+                self.copyAction()
+                return nil
+            case UInt16(kVK_Delete), UInt16(kVK_ForwardDelete):
+                canvas.deleteSelected()
+                return nil
+            case UInt16(kVK_ANSI_Z):
+                if event.modifierFlags.contains(.command) {
+                    if event.modifierFlags.contains(.shift) {
+                        canvas.redo()
+                    } else {
+                        canvas.undo()
+                    }
+                    return nil
+                }
+            case UInt16(kVK_ANSI_S):
+                if event.modifierFlags.contains(.command) {
+                    self.saveAction()
+                    return nil
+                }
+            default:
+                break
+            }
+            return event
+        }
+    }
+
+    private func removeMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    // MARK: - 动作
+
+    @objc func cancelAction() {
+        finish(.cancelled)
+    }
+
+    @objc func copyAction() {
+        guard let image = compositeImage() else { finish(.cancelled); return }
+        PasteboardService.copy(image)
+        finish(.finished)
+    }
+
+    @objc func saveAction() {
+        guard let image = compositeImage(),
+              let window else { return }
+        SaveService.savePanel(for: image, attachedTo: window) { [weak self] saved in
+            if saved {
+                self?.finish(.finished)
+            }
+        }
+    }
+
+    @objc func pinAction() {
+        guard let image = compositeImage(),
+              let frame = window?.frame,
+              let canvas else { return }
+        let origin = frame.origin
+        let scale = CGFloat(image.width) / max(canvas.bounds.width, 1)
+        finish(.finished)
+        PinManager.shared.add(image: image, at: origin, scale: scale)
+    }
+
+    @objc func ocrAction() {
+        guard let baseImage else { return }
+        Task { @MainActor in
+            var text = (try? await OCRService.recognize(baseImage)) ?? ""
+            if text.isEmpty {
+                text = "（未识别到文字）"
+            }
+            OCRPanelController.shared.show(text: text)
+        }
+    }
+
+    private func compositeImage() -> CGImage? {
+        guard let canvas, let baseImage else { return nil }
+        return AnnotationPainter.render(baseImage: baseImage,
+                                         annotations: canvas.document.annotations,
+                                         canvasSize: canvas.bounds.size)
+    }
+
+    // MARK: - 工具栏回调
+
+    @objc func selectTool(_ sender: NSButton) {
+        guard let tool = AnnotationTool.allCases.first(where: { toolButtons[$0] === sender }) else { return }
+        canvas?.tool = tool
+        refreshToolStates()
+    }
+
+    @objc func selectColor(_ sender: SwatchButton) {
+        canvas?.color = sender.annotationColor
+        refreshSwatchStates()
+    }
+
+    @objc func widthChanged(_ sender: NSSegmentedControl) {
+        let widths: [CGFloat] = [2, 4, 8]
+        guard sender.selectedSegment >= 0, sender.selectedSegment < widths.count else { return }
+        canvas?.lineWidth = widths[sender.selectedSegment]
+    }
+
+    @objc func undoAction() {
+        canvas?.undo()
+    }
+
+    @objc func redoAction() {
+        canvas?.redo()
+    }
+
+    private func refreshUndoState() {
+        let document = canvas?.document
+        undoButton?.isEnabled = document?.canUndo ?? false
+        redoButton?.isEnabled = document?.canRedo ?? false
+    }
+
+    // MARK: - 工具栏状态刷新
+
+    func refreshToolStates() {
+        let active = canvas?.tool
+        for (tool, button) in toolButtons {
+            let isActive = tool == active
+            button.layer?.backgroundColor = isActive
+                ? NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
+                : NSColor.clear.cgColor
+            button.contentTintColor = isActive ? .white : .labelColor
+        }
+    }
+
+    private func refreshSwatchStates() {
+        let active = canvas?.color
+        for swatch in swatchButtons {
+            swatch.setSelected(swatch.annotationColor == active)
+        }
+    }
+
+    // MARK: - 工具栏构建（EditorContentView 回调）
+
+    func buildToolbar(into stack: NSStackView) {
+        // 工具按钮
+        for tool in AnnotationTool.allCases {
+            let button = BarStyles.iconButton(image: BarStyles.toolIcon(tool), tooltip: tool.displayLabel)
+            button.target = self
+            button.action = #selector(selectTool(_:))
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 6
+            stack.addArrangedSubview(button)
+            toolButtons[tool] = button
+        }
+        stack.addView(BarStyles.separator(), in: .leading)
+
+        // 颜色
+        for annotationColor in AnnotationColor.palette {
+            let swatch = SwatchButton(annotationColor: annotationColor,
+                                      target: self,
+                                      action: #selector(selectColor(_:)))
+            stack.addArrangedSubview(swatch)
+            swatchButtons.append(swatch)
+        }
+        stack.addView(BarStyles.separator(), in: .leading)
+
+        // 线宽
+        let width = NSSegmentedControl(labels: ["细", "中", "粗"],
+                                        trackingMode: .selectOne,
+                                        target: self,
+                                        action: #selector(widthChanged(_:)))
+        width.selectedSegment = 1
+        stack.addArrangedSubview(width)
+        widthControl = width
+
+        stack.addView(BarStyles.separator(), in: .leading)
+
+        // 撤销重做
+        let undo = BarStyles.iconButton(image: BarStyles.symbol("arrow.counterclockwise", fallbacks: ["arrow.uturn.backward"], text: "撤销"),
+                                        tooltip: "撤销 ⌘Z")
+        undo.target = self
+        undo.action = #selector(undoAction)
+        undo.isEnabled = false
+        stack.addArrangedSubview(undo)
+        undoButton = undo
+
+        let redo = BarStyles.iconButton(image: BarStyles.symbol("arrow.clockwise", fallbacks: ["arrow.uturn.forward"], text: "重做"),
+                                        tooltip: "重做 ⇧⌘Z")
+        redo.target = self
+        redo.action = #selector(redoAction)
+        redo.isEnabled = false
+        stack.addArrangedSubview(redo)
+        redoButton = redo
+
+        refreshToolStates()
+        refreshSwatchStates()
+    }
+
+    func buildActionBar(into stack: NSStackView) {
+        let cancel = BarStyles.actionButton(title: "取消")
+        cancel.target = self
+        cancel.action = #selector(cancelAction)
+        stack.addArrangedSubview(cancel)
+
+        let ocr = BarStyles.actionButton(title: "OCR")
+        ocr.target = self
+        ocr.action = #selector(ocrAction)
+        stack.addArrangedSubview(ocr)
+
+        let pin = BarStyles.actionButton(title: "贴图")
+        pin.target = self
+        pin.action = #selector(pinAction)
+        stack.addArrangedSubview(pin)
+
+        let save = BarStyles.actionButton(title: "保存")
+        save.target = self
+        save.action = #selector(saveAction)
+        stack.addArrangedSubview(save)
+
+        let copy = BarStyles.actionButton(title: "复制", primary: true)
+        copy.target = self
+        copy.action = #selector(copyAction)
+        stack.addArrangedSubview(copy)
+    }
+}
+
+extension AnnotationTool {
+    var displayLabel: String {
+        switch self {
+        case .select: return "移动"
+        case .arrow: return "箭头"
+        case .rectangle: return "矩形"
+        case .ellipse: return "椭圆"
+        case .pen: return "画笔"
+        case .text: return "文字"
+        case .counter: return "序号"
+        case .mosaic: return "马赛克"
+        case .highlight: return "高亮"
+        }
+    }
+}
+
+/// 编辑器窗口：无边框、可成为 key window
+final class EditorWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
+/// 编辑器内容：画布铺满 + 顶部工具栏 + 底部动作栏（浮动）
+final class EditorContentView: NSView {
+
+    override var isFlipped: Bool { true }
+
+    let canvas: CanvasView
+    private unowned let controller: EditorWindowController
+    private var toolChip: NSVisualEffectView?
+    private var actionChip: NSVisualEffectView?
+
+    init(canvas: CanvasView, controller: EditorWindowController) {
+        self.canvas = canvas
+        self.controller = controller
+        super.init(frame: canvas.bounds)
+        addSubview(canvas)
+
+        // 顶部工具栏
+        let toolStack = NSStackView()
+        toolStack.orientation = .horizontal
+        toolStack.spacing = 6
+        toolStack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        controller.buildToolbar(into: toolStack)
+        let toolSize = toolStack.fittingSize
+        let toolChip = BarStyles.chipContainer(width: toolSize.width, height: toolSize.height)
+        toolChip.addSubview(toolStack)
+        toolStack.frame = NSRect(origin: .zero, size: toolSize)
+        addSubview(toolChip)
+        self.toolChip = toolChip
+
+        // 底部动作栏
+        let actionStack = NSStackView()
+        actionStack.orientation = .horizontal
+        actionStack.spacing = 8
+        actionStack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        controller.buildActionBar(into: actionStack)
+        let actionSize = actionStack.fittingSize
+        let actionChip = BarStyles.chipContainer(width: actionSize.width, height: actionSize.height)
+        actionChip.addSubview(actionStack)
+        actionStack.frame = NSRect(origin: .zero, size: actionSize)
+        addSubview(actionChip)
+        self.actionChip = actionChip
+
+        layoutBars()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been supported") }
+
+    override func layout() {
+        super.layout()
+        canvas.frame = bounds
+        layoutBars()
+    }
+
+    private func layoutBars() {
+        guard let toolChip, let actionChip else { return }
+        let toolSize = toolChip.bounds.size
+        toolChip.frame.origin = NSPoint(x: (bounds.width - toolSize.width) / 2, y: 10)
+        let actionSize = actionChip.bounds.size
+        actionChip.frame.origin = NSPoint(x: (bounds.width - actionSize.width) / 2,
+                                           y: bounds.height - actionSize.height - 10)
+    }
+}

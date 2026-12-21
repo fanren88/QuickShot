@@ -1,0 +1,13 @@
+# 构建产物
+.build/
+build/
+
+# macOS
+.DS_Store
+
+# Xcode
+*.xcodeproj
+xcuserdata/
+
+# ZCode 本地会话文件
+.zcode/
