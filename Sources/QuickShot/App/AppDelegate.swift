@@ -40,8 +40,6 @@ enum Constants {
     static let bundleIdentifier = "com.azure.quickshot"
     /// 截图
     static let hotkeyScreenshot = (keyCode: kVK_ANSI_S, modifiers: UInt32(optionKey | shiftKey))
-    /// 截图 OCR
-    static let hotkeyOCR = (keyCode: kVK_ANSI_O, modifiers: UInt32(optionKey | shiftKey))
     /// 取色
     static let hotkeyColor = (keyCode: kVK_ANSI_C, modifiers: UInt32(optionKey | shiftKey))
     /// 录屏
@@ -58,7 +56,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var selection = SelectionController()
     private let pinManager = PinManager()
     private let colorPicker = ColorPickerService()
-    private var ocrPanelController: OCRPanelController?
 
     private var recordMenuItem: NSMenuItem?
     private var longCaptureMenuItem: NSMenuItem?
@@ -102,10 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.setSubmenu(delayMenu, for: delay)
         menu.addItem(delay)
 
-        let ocr = NSMenuItem(title: "截图 OCR", action: #selector(startOCRCapture), keyEquivalent: "")
-        ocr.target = self
-        menu.addItem(ocr)
-
         let record = NSMenuItem(title: "录屏", action: #selector(toggleRecording), keyEquivalent: "")
         record.target = self
         menu.addItem(record)
@@ -145,10 +138,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                          modifiers: Constants.hotkeyScreenshot.modifiers) { [weak self] in
             self?.startScreenshot()
         }
-        hotkeys.register(keyCode: Constants.hotkeyOCR.keyCode,
-                         modifiers: Constants.hotkeyOCR.modifiers) { [weak self] in
-            self?.startOCRCapture()
-        }
         hotkeys.register(keyCode: Constants.hotkeyColor.keyCode,
                          modifiers: Constants.hotkeyColor.modifiers) { [weak self] in
             self?.pickColor()
@@ -176,12 +165,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
             await selection.begin(mode: .screenshot)
-        }
-    }
-
-    @objc private func startOCRCapture() {
-        Task { @MainActor in
-            await selection.begin(mode: .ocr)
         }
     }
 

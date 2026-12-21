@@ -179,15 +179,6 @@ final class EditorWindowController {
         }
     }
 
-    @objc func ocrAction() {
-        guard let baseImage else { return }
-        OCRPanelController.shared.showLoading()
-        Task { @MainActor in
-            let text = (try? await OCRService.recognize(baseImage)) ?? ""
-            OCRPanelController.shared.update(text: text)
-        }
-    }
-
     /// 后台线程合成最终图片（大图渲染不再阻塞主线程），完成后回主线程
     private func renderComposite(completion: @escaping @MainActor (CGImage?) -> Void) {
         guard let canvas, let baseImage else {
@@ -324,11 +315,6 @@ final class EditorWindowController {
         cancel.target = self
         cancel.action = #selector(cancelAction)
         stack.addArrangedSubview(cancel)
-
-        let ocr = BarStyles.actionButton(title: "OCR")
-        ocr.target = self
-        ocr.action = #selector(ocrAction)
-        stack.addArrangedSubview(ocr)
 
         let pin = BarStyles.actionButton(title: "贴图")
         pin.target = self

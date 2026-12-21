@@ -5,7 +5,7 @@ import Carbon.HIToolbox
 @MainActor
 final class SelectionController {
 
-    enum Mode { case screenshot, ocr, recording, scroll }
+    enum Mode { case screenshot, recording, scroll }
     enum Phase { case idle, dragging, selected }
     enum Handle: Int, CaseIterable { case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left }
 
@@ -87,17 +87,6 @@ final class SelectionController {
             let screen = screens[activeIndex].screen
             dismiss()
             onRegionPicked?(mode, clamped, screen)
-
-        case .ocr:
-            // OCR 模式：立即关闭遮罩恢复实时画面，弹出「识别中…」面板再异步识别
-            guard let image = cropSelection() else { cancel(); return }
-            removeMonitor()
-            dismiss()
-            OCRPanelController.shared.showLoading()
-            Task { @MainActor in
-                let text = (try? await OCRService.recognize(image)) ?? ""
-                OCRPanelController.shared.update(text: text)
-            }
 
         case .screenshot:
             guard let image = cropSelection() else { cancel(); return }
