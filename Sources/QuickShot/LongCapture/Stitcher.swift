@@ -29,75 +29,98 @@ struct GrayImage {
 }
 
 /// 拼接结果
-enum StitchOutcome {
+enum StitchOutcome: Equatable {
     case appended(Int)   // 追加的新内容高度（全分辨率像素）
-    case jumped          // 无匹配但画面大幅变化 → 整帧追加
-    case skipped         // 无新增内容
+    case jumped          // 滚动过快无匹配，整帧兜底（可能有内容缺失/重复，提示用户放慢）
+    case skipped         // 无新增内容（锚点保留，等待滚动量积累）
 }
 
-/// 滚动长截图拼接器：相邻帧条带匹配 → 计算滚动偏移 → 追加新内容切片
-final class Stitcher {
+/// 滚动长截图拼接器（actor：匹配计算在后台线程执行，不阻塞 UI）
+///
+/// 算法（对齐市面主流滚动截图工具的思路：高频采集 + 重叠区匹配）：
+/// 1. 「锚点帧」机制：滚动量不足时锚点不动，位移随时间积累到可匹配——
+///    修复触控板慢速平滑滚动（每帧 1-2px）时内容悄悄丢失的问题
+/// 2. 行亮度投影 + 限定范围相关搜索：文本行是强周期性图案，
+///    全范围搜索会误匹配到「差一行」的位置，导致整行文字被跳过/重复
+/// 3. 粗匹配（0.5x）后用全分辨率 ±4px 精修：下采样取整的 ±2px 误差
+///    正是文字行被切成上下两半的元凶
+actor Stitcher {
 
     private(set) var slices: [CGImage] = []
     private(set) var totalHeight = 0
-    private var prevGray: GrayImage?
+
+    private var anchorGray: GrayImage?
+    private var anchorFrame: CGImage?
+    private var anchorProfile: [Int] = []
 
     /// 匹配用灰度下采样比例
-    let matchScale: CGFloat
-
-    init(matchScale: CGFloat = 0.5) {
-        self.matchScale = matchScale
-    }
-
-    var segmentCount: Int { slices.count }
+    static let matchScale: CGFloat = 0.5
+    /// 单帧可识别的最大滚动量（下采样像素）：超过判定为甩动
+    private static let maxCoarseScroll = 320
+    /// 最小可追加高度（全分辨率像素），低于此保留锚点等待积累
+    private static let minAppendHeight = 3
 
     func reset() {
         slices.removeAll()
         totalHeight = 0
-        prevGray = nil
+        anchorGray = nil
+        anchorFrame = nil
+        anchorProfile = []
     }
 
-    /// 追加一帧。返回本次拼接结果。
+    var segmentCount: Int { slices.count }
+
+    /// 追加一帧
     func append(_ frame: CGImage) -> StitchOutcome {
-        guard let gray = GrayImage(cgImage: frame, scale: matchScale) else { return .skipped }
-        defer { prevGray = gray }
+        guard let gray = GrayImage(cgImage: frame, scale: Self.matchScale) else { return .skipped }
 
         // 首帧：作为底图
-        guard let prev = prevGray else {
+        guard let anchor = anchorGray, let anchorFrame else {
+            setAnchor(gray: gray, frame: frame)
             slices.append(frame)
             totalHeight += frame.height
             return .appended(frame.height)
         }
 
-        // 画面基本没变（没滚动）
-        let wholeDiff = Stitcher.meanDiff(prev, gray, rowStride: 4, colStride: 4)
-        if wholeDiff < 3 {
+        // 画面相对锚点基本没动：保留锚点（慢滚时位移会在后续帧里积累）
+        let diff = Self.meanDiff(anchor, gray, rowStride: 4, colStride: 4)
+        if diff < 3 { return .skipped }
+
+        // 粗匹配（行投影相关，限定搜索范围）
+        guard let coarse = Self.findScrollCoarse(anchorProfile: anchorProfile,
+                                                 anchor: anchor,
+                                                 cur: gray) else {
+            // 无匹配且画面大变：滚动过快，整帧兜底并重置锚点
+            if diff > 25 {
+                setAnchor(gray: gray, frame: frame)
+                slices.append(frame)
+                totalHeight += frame.height
+                return .jumped
+            }
+            // 中等变化无匹配：保留锚点，等待滚动量积累
             return .skipped
         }
 
-        // 寻找滚动偏移
-        let stripHeight = min(28, gray.height - 2)
-        if stripHeight > 4, gray.width == prev.width, gray.height == prev.height {
-            let offset = Stitcher.findScroll(prev: prev, cur: gray, stripHeight: stripHeight)
-            if offset > 0 {
-                let dFull = Int(CGFloat(offset) / matchScale)
-                let cropY = frame.height - dFull
-                if cropY >= 2, dFull >= 2,
-                   let slice = frame.cropping(to: CGRect(x: 0, y: cropY, width: frame.width, height: dFull)) {
-                    slices.append(slice)
-                    totalHeight += dFull
-                    return .appended(dFull)
-                }
-            }
-        }
+        // 全分辨率精修（±4px），消除下采样取整误差
+        let estFull = Int((CGFloat(coarse) / Self.matchScale).rounded())
+        let dFull = Self.refineOffset(estFull: estFull, anchor: anchorFrame, cur: frame)
+        guard dFull >= Self.minAppendHeight else { return .skipped }
 
-        // 无匹配：大幅变化（跳变）则整帧追加，否则视为噪声跳过
-        if wholeDiff > 25 {
-            slices.append(frame)
-            totalHeight += frame.height
-            return .jumped
+        let cropY = frame.height - dFull
+        guard cropY >= 2,
+              let slice = frame.cropping(to: CGRect(x: 0, y: cropY, width: frame.width, height: dFull)) else {
+            return .skipped
         }
-        return .skipped
+        setAnchor(gray: gray, frame: frame)
+        slices.append(slice)
+        totalHeight += dFull
+        return .appended(dFull)
+    }
+
+    private func setAnchor(gray: GrayImage, frame: CGImage) {
+        anchorGray = gray
+        anchorFrame = frame
+        anchorProfile = Self.rowProfile(gray)
     }
 
     /// 合成最终长图
@@ -122,61 +145,89 @@ final class Stitcher {
 
     // MARK: - 匹配算法
 
-    /// 在 prev 中寻找 cur 顶部条带的位置。返回滚动像素数（下采样坐标），-1 = 无匹配。
-    static func findScroll(prev: GrayImage, cur: GrayImage, stripHeight: Int) -> Int {
-        let maxD = min(cur.height - stripHeight, 4000)
-        guard maxD >= 2 else { return -1 }
-
-        // 粗搜（步长 3）
-        var bestD = -1
-        var bestNorm = Int.max
-        var d = 2
-        while d <= maxD {
-            let norm = stripMeanDiff(cur, 0, prev, d, stripHeight)
-            if norm < bestNorm {
-                bestNorm = norm
-                bestD = d
+    /// 每行亮度均值特征（对文本行的周期性信号极其敏感，计算量小）
+    static func rowProfile(_ g: GrayImage) -> [Int] {
+        var profile = [Int](repeating: 0, count: g.height)
+        for y in 0..<g.height {
+            let row = y * g.width
+            var sum = 0
+            var x = 0
+            while x < g.width {
+                sum += Int(g.bytes[row + x])
+                x += 2
             }
-            d += 3
+            profile[y] = sum
         }
-        // 细搜（±3 范围步长 1）
-        if bestD > 2 {
-            let lo = max(2, bestD - 3)
-            let hi = min(maxD, bestD + 3)
-            var dd = lo
-            while dd <= hi {
-                let norm = stripMeanDiff(cur, 0, prev, dd, stripHeight)
-                if norm < bestNorm {
-                    bestNorm = norm
-                    bestD = dd
-                }
-                dd += 1
-            }
-        }
-        // 阈值：真正匹配的平均每像素灰度差应很小（文字静态区域 <3，密集文字 ±1px 偏移 ~10-20）
-        return bestNorm <= 10 ? bestD : -1
+        return profile
     }
 
-    /// cur 顶部条带与 prev 从 bTop 开始的条带的平均灰度差
-    static func stripMeanDiff(_ a: GrayImage, _ aTop: Int, _ b: GrayImage, _ bTop: Int, _ height: Int) -> Int {
-        guard a.width == b.width else { return Int.max }
-        var sum = 0
-        var count = 0
-        let width = a.width
-        var y = 0
-        while y < height {
-            let aRow = (aTop + y) * width
-            let bRow = (bTop + y) * width
-            var x = 0
-            while x < width {
-                let diff = Int(a.bytes[aRow + x]) - Int(b.bytes[bRow + x])
+    /// 在锚点行投影中定位当前帧顶部条带的位置（限定范围，防周期性误匹配）
+    static func findScrollCoarse(anchorProfile: [Int], anchor: GrayImage, cur: GrayImage) -> Int? {
+        guard anchor.width == cur.width,
+              anchor.height == cur.height,
+              anchorProfile.count == anchor.height else { return nil }
+        let strip = min(40, cur.height - 4)
+        guard strip >= 8 else { return nil }
+        let curProfile = rowProfile(cur)
+        let maxD = min(cur.height - strip, Self.maxCoarseScroll)
+        guard maxD >= 3 else { return nil }
+        let rowSamples = max(1, cur.width / 2)
+
+        var bestD = -1
+        var bestCost = Int.max
+        var d = 3
+        while d <= maxD {
+            var sum = 0
+            for y in 0..<strip {
+                let diff = anchorProfile[d + y] - curProfile[y]
                 sum += diff < 0 ? -diff : diff
-                x += 2
-                count += 1
             }
-            y += 2
+            if sum < bestCost {
+                bestCost = sum
+                bestD = d
+            }
+            d += 1
         }
-        return count == 0 ? Int.max : sum / count
+        // 阈值：真正的匹配每采样像素灰度差应很小
+        let perPixel = bestCost / (strip * rowSamples)
+        guard bestD >= 0, perPixel <= 6 else { return nil }
+        return bestD
+    }
+
+    /// 全分辨率精修：在 estFull ±4 内用小块灰度 SAD 找最佳偏移
+    static func refineOffset(estFull: Int, anchor: CGImage, cur: CGImage) -> Int {
+        let margin = 4
+        let window = min(56, min(anchor.height, cur.height))
+        let stripH = window - 2 * margin
+        guard stripH >= 16, estFull >= margin,
+              anchor.height >= estFull + stripH + margin else { return estFull }
+
+        guard let anchorCrop = anchor.cropping(to: CGRect(x: 0, y: estFull - margin,
+                                                          width: anchor.width, height: window)),
+              let curCrop = cur.cropping(to: CGRect(x: 0, y: 0, width: cur.width, height: window)),
+              let aG = GrayImage(cgImage: anchorCrop, scale: 1.0),
+              let cG = GrayImage(cgImage: curCrop, scale: 1.0) else { return estFull }
+
+        var bestCost = Int.max
+        var bestK = 0
+        for k in 0...(2 * margin) {
+            var sum = 0
+            for y in 0..<stripH {
+                let aRow = (k + y) * aG.width
+                let cRow = y * cG.width
+                var x = 0
+                while x < aG.width {
+                    let diff = Int(aG.bytes[aRow + x]) - Int(cG.bytes[cRow + x])
+                    sum += diff < 0 ? -diff : diff
+                    x += 4
+                }
+            }
+            if sum < bestCost {
+                bestCost = sum
+                bestK = k
+            }
+        }
+        return estFull - margin + bestK
     }
 
     /// 整帧平均差（稀疏采样）
