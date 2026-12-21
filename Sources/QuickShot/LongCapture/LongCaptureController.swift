@@ -114,7 +114,7 @@ final class LongCaptureController {
         guard !cropRect.isNull, cropRect.width >= 4, cropRect.height >= 4,
               let frame = displayFrame.cropping(to: cropRect) else { return }
         _ = stitcher.append(frame)
-        barView?.update(height: stitcher.totalHeight, segments: stitcher.segmentCount)
+        barView?.update(height: stitcher.totalHeight)
     }
 
     // MARK: - 结束
@@ -161,7 +161,7 @@ final class LongCaptureBarView: NSStackView {
     var onFinish: (() -> Void)?
     var onCancel: (() -> Void)?
 
-    private let statusLabel = NSTextField(labelWithString: "在框内向下滚动 · 已拼接 0 px")
+    private let statusLabel = NSTextField(labelWithString: "已拼接 0 px")
 
     init() {
         super.init(frame: .zero)
@@ -171,6 +171,9 @@ final class LongCaptureBarView: NSStackView {
 
         statusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         statusLabel.textColor = .white
+        statusLabel.alignment = .center
+        // 固定宽度：数字增长（0 → 60000）不改变工具栏尺寸，文字永远不会被裁
+        statusLabel.widthAnchor.constraint(equalToConstant: 120).isActive = true
         addArrangedSubview(statusLabel)
 
         let cancelButton = BarStyles.actionButton(title: "取消")
@@ -187,8 +190,8 @@ final class LongCaptureBarView: NSStackView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been supported") }
 
-    func update(height: Int, segments: Int) {
-        statusLabel.stringValue = "向下滚动 · 已拼接 \(height) px · 完成请点 ✓（或再按 ⌥⇧L）"
+    func update(height: Int) {
+        statusLabel.stringValue = "已拼接 \(height) px"
     }
 
     @objc private func finishTapped() { onFinish?() }
