@@ -33,6 +33,9 @@ final class SelectionController {
 
     func begin(mode: Mode) async {
         guard overlays.isEmpty, !editing else { return }
+        let signposter = Perf.signposter
+        let state = signposter.beginInterval("selection.begin", id: signposter.makeSignpostID())
+        defer { signposter.endInterval("selection.begin", state) }
 
         let captured: [CapturedScreen]
         do {

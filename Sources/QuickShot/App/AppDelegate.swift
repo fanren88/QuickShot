@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
         registerHotkeys()
+        CaptureEngine.warmUp()
         selection.onRegionPicked = { [weak self] mode, rect, screen in
             self?.handleRegionPicked(mode: mode, rect: rect, screen: screen)
         }

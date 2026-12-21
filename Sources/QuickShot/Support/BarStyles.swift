@@ -39,8 +39,18 @@ enum BarStyles {
         layerBackground(for: button, primary: primary)
     }
 
+    /// 符号图标缓存（SF Symbol 首次加载有开销，编辑器每次打开都用到）
+    private static var symbolCache: [String: NSImage] = [:]
+
     /// 符号图标，带备用与最终文字兜底
     static func symbol(_ name: String, fallbacks: [String] = [], text: String? = nil) -> NSImage {
+        if let cached = symbolCache[name] { return cached }
+        let image = resolveSymbol(name, fallbacks: fallbacks, text: text)
+        symbolCache[name] = image
+        return image
+    }
+
+    private static func resolveSymbol(_ name: String, fallbacks: [String], text: String?) -> NSImage {
         if let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) {
             return image
         }

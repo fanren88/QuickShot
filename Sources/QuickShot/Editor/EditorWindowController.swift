@@ -31,6 +31,10 @@ final class EditorWindowController {
                   displayScale: CGFloat,
                   selectionGlobalRect: CGRect,
                   completion: @escaping (EditorOutcome) -> Void) {
+        let signposter = Perf.signposter
+        let state = signposter.beginInterval("editor.present", id: signposter.makeSignpostID())
+        defer { signposter.endInterval("editor.present", state) }
+
         if window != nil {
             finish(.cancelled)
         }
@@ -137,29 +141,42 @@ final class EditorWindowController {
     }
 
     @objc func copyAction() {
-        guard let image = compositeImage() else { finish(.cancelled); return }
-        PasteboardService.copy(image)
-        finish(.finished)
+        renderComposite { [weak self] image in
+            guard let self else { return }
+            if let image {
+                PasteboardService.copy(image)
+                self.finish(.finished)
+            } else {
+                self.finish(.cancelled)
+            }
+        }
     }
 
     @objc func saveAction() {
-        guard let image = compositeImage(),
-              let window else { return }
-        SaveService.savePanel(for: image, attachedTo: window) { [weak self] saved in
-            if saved {
-                self?.finish(.finished)
+        renderComposite { [weak self] image in
+            guard let self else { return }
+            guard let image, let window = self.window else {
+                self.finish(.cancelled)
+                return
+            }
+            SaveService.savePanel(for: image, attachedTo: window) { [weak self] saved in
+                if saved {
+                    self?.finish(.finished)
+                }
             }
         }
     }
 
     @objc func pinAction() {
-        guard let image = compositeImage(),
-              let frame = window?.frame,
-              let canvas else { return }
+        guard let frame = window?.frame, let canvas else { return }
         let origin = frame.origin
-        let scale = CGFloat(image.width) / max(canvas.bounds.width, 1)
-        finish(.finished)
-        PinManager.shared.add(image: image, at: origin, scale: scale)
+        let canvasWidth = canvas.bounds.width
+        renderComposite { [weak self] image in
+            guard let self, let image else { return }
+            let scale = CGFloat(image.width) / max(canvasWidth, 1)
+            self.finish(.finished)
+            PinManager.shared.add(image: image, at: origin, scale: scale)
+        }
     }
 
     @objc func ocrAction() {
@@ -173,11 +190,25 @@ final class EditorWindowController {
         }
     }
 
-    private func compositeImage() -> CGImage? {
-        guard let canvas, let baseImage else { return nil }
-        return AnnotationPainter.render(baseImage: baseImage,
-                                         annotations: canvas.document.annotations,
-                                         canvasSize: canvas.bounds.size)
+    /// 后台线程合成最终图片（大图渲染不再阻塞主线程），完成后回主线程
+    private func renderComposite(completion: @escaping @MainActor (CGImage?) -> Void) {
+        guard let canvas, let baseImage else {
+            completion(nil)
+            return
+        }
+        let annotations = canvas.document.annotations
+        let canvasSize = canvas.bounds.size
+        Task.detached(priority: .userInitiated) {
+            let signposter = Perf.signposter
+            let state = signposter.beginInterval("renderComposite", id: signposter.makeSignpostID())
+            let image = AnnotationPainter.render(baseImage: baseImage,
+                                                 annotations: annotations,
+                                                 canvasSize: canvasSize)
+            signposter.endInterval("renderComposite", state)
+            await MainActor.run {
+                completion(image)
+            }
+        }
     }
 
     // MARK: - 工具栏回调

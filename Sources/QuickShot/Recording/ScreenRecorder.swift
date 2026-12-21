@@ -42,7 +42,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
         }
         self.outputURL = outputURL
 
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await CaptureEngine.shareableContent()
         guard let displayID = CaptureEngine.displayID(of: screen),
               let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw RecordingError.displayNotFound

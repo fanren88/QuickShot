@@ -10,7 +10,7 @@ final class DisplaySnapshotter {
     private let configuration = SCStreamConfiguration()
 
     init(screen: NSScreen) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await CaptureEngine.shareableContent()
         guard let displayID = CaptureEngine.displayID(of: screen),
               let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw CaptureError.noPermission

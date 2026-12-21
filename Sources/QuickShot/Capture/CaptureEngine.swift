@@ -23,29 +23,94 @@ enum CaptureError: LocalizedError {
 
 enum CaptureEngine {
 
-    /// 抓取所有屏幕的当前画面（冻结帧）
+    // MARK: - ShareableContent 缓存（热键→选区延迟的主要来源，尽量只取一次）
+
+    private static var contentCache: (content: SCShareableContent, at: Date)?
+    private static let contentTTL: TimeInterval = 30
+
+    /// 取 ShareableContent（带 30 秒缓存）。只用于拿 SCDisplay 列表，短暂的陈旧无害。
+    static func shareableContent() async throws -> SCShareableContent {
+        if let cache = contentCache, Date().timeIntervalSince(cache.at) < contentTTL {
+            return cache.content
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        contentCache = (content, Date())
+        return content
+    }
+
+    /// 启动预热：已授权时提前建立与捕获服务的连接，消除首次截图的冷启动延迟
+    static func warmUp() {
+        guard CGPreflightScreenCaptureAccess() else { return }
+        Task.detached(priority: .utility) {
+            _ = try? await shareableContent()
+        }
+    }
+
+    /// 抓取所有屏幕的当前画面（冻结帧）：内容取一次 + 多屏并行抓取
     static func captureDisplays() async throws -> [CapturedScreen] {
         guard CGPreflightScreenCaptureAccess() else {
             _ = CGRequestScreenCaptureAccess()
             throw CaptureError.noPermission
         }
 
+        let signposter = Perf.signposter
+        let state = signposter.beginInterval("captureDisplays", id: signposter.makeSignpostID())
+        defer { signposter.endInterval("captureDisplays", state) }
+
         let windowRects = normalWindowRects()
+        let content = try await shareableContent()
 
-        var results: [CapturedScreen] = []
+        // 在调用线程收集每屏计划（避免任务里跨线程碰 NSScreen）
+        struct DisplayPlan {
+            let screen: NSScreen
+            let displayID: CGDirectDisplayID
+            let filter: SCContentFilter
+            let config: SCStreamConfiguration
+            let rects: [CGRect]
+        }
+        var plans: [DisplayPlan] = []
         for screen in NSScreen.screens {
-            guard let displayID = displayID(of: screen) else { continue }
-            let rects = windowRects.filter { $0.intersects(screen.frame) }
+            guard let displayID = displayID(of: screen),
+                  let display = content.displays.first(where: { $0.displayID == displayID }) else { continue }
+            let scale = screen.backingScaleFactor
+            let config = SCStreamConfiguration()
+            config.width = max(2, Int(screen.frame.width * scale))
+            config.height = max(2, Int(screen.frame.height * scale))
+            config.showsCursor = false
+            plans.append(DisplayPlan(
+                screen: screen,
+                displayID: displayID,
+                filter: SCContentFilter(display: display,
+                                        excludingApplications: [],
+                                        exceptingWindows: []),
+                config: config,
+                rects: windowRects.filter { $0.intersects(screen.frame) }))
+        }
 
-            var image: CGImage?
-            if #available(macOS 14.0, *) {
-                image = try? await captureViaScreenCaptureKit(displayID: displayID, screen: screen)
+        // 各屏并行抓取
+        var images: [CGImage?] = Array(repeating: nil, count: plans.count)
+        await withTaskGroup(of: (Int, CGImage?).self) { group in
+            for (index, plan) in plans.enumerated() {
+                group.addTask {
+                    if #available(macOS 14.0, *) {
+                        let image = try? await SCScreenshotManager.captureImage(contentFilter: plan.filter,
+                                                                                configuration: plan.config)
+                        return (index, image)
+                    }
+                    return (index, nil)
+                }
             }
-            if image == nil {
-                image = captureViaCoreGraphics(displayID: displayID)
+            for await (index, image) in group {
+                images[index] = image
             }
+        }
+
+        // 组装（保持原屏幕顺序）；失败的屏走 CGDisplayCreateImage 兜底（罕见）
+        var results: [CapturedScreen] = []
+        for (index, plan) in plans.enumerated() {
+            let image = images[index] ?? captureViaCoreGraphics(displayID: plan.displayID)
             guard let image else { continue }
-            results.append(CapturedScreen(screen: screen, image: image, windowRects: rects))
+            results.append(CapturedScreen(screen: plan.screen, image: image, windowRects: plan.rects))
         }
 
         if results.isEmpty {
@@ -77,27 +142,6 @@ enum CaptureEngine {
             return nil
         }
         return CGDirectDisplayID(truncatingIfNeeded: number.uint32Value)
-    }
-
-    /// 现代路径：ScreenCaptureKit（macOS 14+）
-    /// 必须显式按 Retina 物理分辨率（点 × backingScale）设置输出尺寸；
-    /// 否则系统按逻辑分辨率出图，Retina 屏上会模糊且导出只有一半像素。
-    @available(macOS 14.0, *)
-    private static func captureViaScreenCaptureKit(displayID: CGDirectDisplayID,
-                                                    screen: NSScreen) async throws -> CGImage? {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-            return nil
-        }
-        let filter = SCContentFilter(display: display,
-                                     excludingApplications: [],
-                                     exceptingWindows: [])
-        let config = SCStreamConfiguration()
-        let scale = screen.backingScaleFactor
-        config.width = max(2, Int(screen.frame.width * scale))
-        config.height = max(2, Int(screen.frame.height * scale))
-        config.showsCursor = false
-        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
     /// 回退路径：CGDisplayCreateImage（macOS 15 起废弃，仍可用）
