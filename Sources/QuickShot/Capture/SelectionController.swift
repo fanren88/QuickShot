@@ -89,15 +89,14 @@ final class SelectionController {
             onRegionPicked?(mode, clamped, screen)
 
         case .ocr:
-            // OCR 模式：直接识别选区文字，关闭遮罩后展示结果
+            // OCR 模式：立即关闭遮罩恢复实时画面，弹出「识别中…」面板再异步识别
             guard let image = cropSelection() else { cancel(); return }
             removeMonitor()
+            dismiss()
+            OCRPanelController.shared.showLoading()
             Task { @MainActor in
                 let text = (try? await OCRService.recognize(image)) ?? ""
-                dismiss()
-                if !text.isEmpty {
-                    OCRPanelController.shared.show(text: text)
-                }
+                OCRPanelController.shared.update(text: text)
             }
 
         case .screenshot:

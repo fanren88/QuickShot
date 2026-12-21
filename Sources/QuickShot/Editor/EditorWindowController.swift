@@ -181,12 +181,10 @@ final class EditorWindowController {
 
     @objc func ocrAction() {
         guard let baseImage else { return }
+        OCRPanelController.shared.showLoading()
         Task { @MainActor in
-            var text = (try? await OCRService.recognize(baseImage)) ?? ""
-            if text.isEmpty {
-                text = "（未识别到文字）"
-            }
-            OCRPanelController.shared.show(text: text)
+            let text = (try? await OCRService.recognize(baseImage)) ?? ""
+            OCRPanelController.shared.update(text: text)
         }
     }
 
