@@ -39,7 +39,7 @@ enum CaptureEngine {
 
             var image: CGImage?
             if #available(macOS 14.0, *) {
-                image = try? await captureViaScreenCaptureKit(displayID: displayID)
+                image = try? await captureViaScreenCaptureKit(displayID: displayID, screen: screen)
             }
             if image == nil {
                 image = captureViaCoreGraphics(displayID: displayID)
@@ -80,8 +80,11 @@ enum CaptureEngine {
     }
 
     /// 现代路径：ScreenCaptureKit（macOS 14+）
+    /// 必须显式按 Retina 物理分辨率（点 × backingScale）设置输出尺寸；
+    /// 否则系统按逻辑分辨率出图，Retina 屏上会模糊且导出只有一半像素。
     @available(macOS 14.0, *)
-    private static func captureViaScreenCaptureKit(displayID: CGDirectDisplayID) async throws -> CGImage? {
+    private static func captureViaScreenCaptureKit(displayID: CGDirectDisplayID,
+                                                    screen: NSScreen) async throws -> CGImage? {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             return nil
@@ -90,6 +93,9 @@ enum CaptureEngine {
                                      excludingApplications: [],
                                      exceptingWindows: [])
         let config = SCStreamConfiguration()
+        let scale = screen.backingScaleFactor
+        config.width = max(2, Int(screen.frame.width * scale))
+        config.height = max(2, Int(screen.frame.height * scale))
         config.showsCursor = false
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }

@@ -113,7 +113,7 @@ final class LongCaptureController {
         let cropRect = regionPixelRect.intersection(bounds)
         guard !cropRect.isNull, cropRect.width >= 4, cropRect.height >= 4,
               let frame = displayFrame.cropping(to: cropRect) else { return }
-        stitcher.append(frame)
+        _ = stitcher.append(frame)
         barView?.update(height: stitcher.totalHeight, segments: stitcher.segmentCount)
     }
 
