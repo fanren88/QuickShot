@@ -120,12 +120,12 @@ final class LongCaptureController {
     // MARK: - 结束
 
     func finish() {
+        // 先取 screen 再收尾：endSession 会清空 screen，
+        // 之后再读 self.screen 永远是 nil → 预览被静默跳过（点完成直接消失的根因）
+        let screen = self.screen
         let image = endSession()
-        guard let image, let screen else {
-            if isActive { isActive = false }
-            return
-        }
         isActive = false
+        guard let image, let screen else { return }
         LongPreviewPanelController.shared.show(image: image, displayScale: screen.backingScaleFactor)
     }
 

@@ -54,6 +54,7 @@ final class LongPreviewPanelController {
         content.addSubview(saveButton)
 
         panel.contentView = content
+        NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel
     }
