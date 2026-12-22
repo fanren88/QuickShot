@@ -72,7 +72,7 @@ final class SelectionController {
     }
 
     func confirm() {
-        guard phase == .selected else { return }
+        guard phase == .selected || phase == .dragging else { return }
         let clamped = selectionRect.intersection(activeScreenFrame)
         guard !clamped.isNull, clamped.width >= 4, clamped.height >= 4 else {
             cancel()
@@ -92,7 +92,6 @@ final class SelectionController {
             guard let image = cropSelection() else { cancel(); return }
             removeMonitor()
             // 截图模式：遮罩转为「冻结背景」，编辑器浮在上层
-            activeView?.hideConfirmBar()
             editing = true
             phase = .selected
             for window in overlays {
@@ -189,7 +188,6 @@ final class SelectionController {
         hoveredWindowRect = nil
         phase = .dragging
         selectionRect = CGRect(origin: global, size: .zero)
-        activeView?.hideConfirmBar()
         redrawAll()
     }
 
@@ -206,21 +204,21 @@ final class SelectionController {
         guard phase == .dragging else { return }
         if selectionRect.width < 8 || selectionRect.height < 8 {
             if let windowRect = dragWindowCandidate {
-                // 单击窗口：直接框选该窗口
+                // 单击窗口：框选该窗口，直接进入下一步（对齐 Snipaste：无确认步骤）
                 selectionRect = windowRect
                 activeIndex = index(ofScreenContaining: windowRect.midX_y) ?? activeIndex
-                phase = .selected
-                activeView?.showConfirmBar()
-            } else {
-                phase = .idle
-                selectionRect = .zero
+                dragWindowCandidate = nil
+                confirm()
+                return
             }
+            phase = .idle
+            selectionRect = .zero
+            redrawAll()
         } else {
-            phase = .selected
-            activeView?.showConfirmBar()
+            // 松开鼠标即完成选区（对齐 Snipaste：无需再点「完成」）
+            dragWindowCandidate = nil
+            confirm()
         }
-        dragWindowCandidate = nil
-        redrawAll()
     }
 
     func updateHover(at global: NSPoint) {
@@ -251,7 +249,6 @@ final class SelectionController {
         case .left: rect = CGRect(x: clamped.x, y: selectionRect.minY, width: selectionRect.maxX - clamped.x, height: selectionRect.height)
         }
         selectionRect = Geometry.normalized(rect)
-        activeView?.layoutConfirmBar()
         redrawAll()
     }
 

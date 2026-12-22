@@ -10,7 +10,6 @@ final class SelectionView: NSView {
     private let captured: CapturedScreen
     private let frozenImage: NSImage
     private var trackingArea: NSTrackingArea?
-    private var confirmBar: ConfirmBarView?
 
     private let handleRadius: CGFloat = 6
 
@@ -212,36 +211,6 @@ final class SelectionView: NSView {
         }
     }
 
-    // MARK: - 确认栏
-
-    func showConfirmBar() {
-        if confirmBar == nil {
-            let bar = ConfirmBarView(controller: controller)
-            addSubview(bar)
-            confirmBar = bar
-        }
-        layoutConfirmBar()
-    }
-
-    func hideConfirmBar() {
-        confirmBar?.removeFromSuperview()
-        confirmBar = nil
-    }
-
-    func layoutConfirmBar() {
-        guard let bar = confirmBar else { return }
-        let rect = localRect(fromGlobal: controller.selectionRect)
-        let size = bar.intrinsicSize
-        var origin = NSPoint(x: rect.minX, y: rect.minY - size.height - 10)
-        if origin.y < 8 {
-            origin.y = rect.maxY + 10
-        }
-        if origin.x < 8 { origin.x = 8 }
-        if origin.x + size.width > bounds.maxX - 8 {
-            origin.x = bounds.maxX - 8 - size.width
-        }
-        bar.frame = NSRect(origin: origin, size: size)
-    }
 
     // MARK: - 绘制
 
@@ -374,85 +343,3 @@ final class SelectionView: NSView {
     }
 }
 
-/// 选区确认栏：尺寸标签 + 取消 / 完成
-final class ConfirmBarView: NSView {
-
-    private unowned let controller: SelectionController
-    private let sizeLabel = NSTextField(labelWithString: "")
-    private let cancelButton = NSButton(title: "✕ 取消", target: nil, action: nil)
-    private let confirmButton = NSButton(title: "✓ 完成", target: nil, action: nil)
-
-    private let barHeight: CGFloat = 34
-    private let buttonWidth: CGFloat = 74
-
-    init(controller: SelectionController) {
-        self.controller = controller
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
-        layer?.cornerRadius = 8
-
-        sizeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        sizeLabel.textColor = .white
-        sizeLabel.alignment = .center
-        addSubview(sizeLabel)
-
-        styleButton(cancelButton, title: "✕  取消", background: NSColor(white: 0.22, alpha: 0.9))
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelTapped)
-        addSubview(cancelButton)
-
-        styleButton(confirmButton, title: "✓  完成", background: NSColor.controlAccentColor)
-        confirmButton.target = self
-        confirmButton.action = #selector(confirmTapped)
-        addSubview(confirmButton)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been supported") }
-
-    override var isFlipped: Bool { true }
-
-    /// 尺寸 = 标签宽 + 两个按钮 + 间距；同时刷新标签内容
-    var intrinsicSize: NSSize {
-        sizeLabel.stringValue = "\(Int(controller.selectionRect.width)) × \(Int(controller.selectionRect.height))"
-        sizeLabel.sizeToFit()
-        let labelWidth = max(sizeLabel.fittingSize.width, 60)
-        let width = 10 + labelWidth + 8 + buttonWidth + 8 + buttonWidth + 10
-        return NSSize(width: width, height: barHeight)
-    }
-
-    override func layout() {
-        super.layout()
-        let labelWidth = max(sizeLabel.fittingSize.width, 60)
-        let labelHeight: CGFloat = 17
-        sizeLabel.frame = NSRect(x: 10, y: (barHeight - labelHeight) / 2,
-                                 width: labelWidth, height: labelHeight)
-        let buttonHeight: CGFloat = 24
-        cancelButton.frame = NSRect(x: 10 + labelWidth + 8,
-                                     y: (barHeight - buttonHeight) / 2,
-                                     width: buttonWidth, height: buttonHeight)
-        confirmButton.frame = NSRect(x: cancelButton.frame.maxX + 8,
-                                      y: (barHeight - buttonHeight) / 2,
-                                      width: buttonWidth, height: buttonHeight)
-    }
-
-    private func styleButton(_ button: NSButton, title: String, background: NSColor) {
-        button.title = title
-        button.bezelStyle = .rounded
-        button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        button.wantsLayer = true
-        button.layer?.backgroundColor = background.cgColor
-        button.layer?.cornerRadius = 6
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        button.attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.white,
-            .paragraphStyle: style
-        ])
-    }
-
-    @objc private func cancelTapped() { controller.cancel() }
-    @objc private func confirmTapped() { controller.confirm() }
-}
