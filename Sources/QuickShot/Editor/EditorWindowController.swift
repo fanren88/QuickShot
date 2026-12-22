@@ -20,6 +20,8 @@ final class EditorWindowController {
 
     // 工具栏元素引用
     private var toolButtons: [AnnotationTool: NSButton] = [:]
+    private var colorButton: NSButton?
+    private var colorPopover: NSPopover?
     private var swatchButtons: [SwatchButton] = []
     private var widthControl: NSSegmentedControl?
     private var undoButton: NSButton?
@@ -79,6 +81,8 @@ final class EditorWindowController {
         contentView = nil
         toolButtons.removeAll()
         swatchButtons.removeAll()
+        colorButton = nil
+        colorPopover = nil
         widthControl = nil
         undoButton = nil
         redoButton = nil
@@ -211,6 +215,8 @@ final class EditorWindowController {
     @objc func selectColor(_ sender: SwatchButton) {
         canvas?.color = sender.annotationColor
         refreshSwatchStates()
+        refreshColorButton()
+        colorPopover?.close()
     }
 
     @objc func widthChanged(_ sender: NSSegmentedControl) {
@@ -253,6 +259,38 @@ final class EditorWindowController {
         }
     }
 
+    private func refreshColorButton() {
+        let active = canvas?.color ?? .red
+        colorButton?.layer?.backgroundColor = active.nsColor.cgColor
+    }
+
+    /// 切换调色板弹层（色块下方展开 4×2 色格）
+    @objc func toggleColorPalette(_ sender: NSButton) {
+        if colorPopover?.isShown == true {
+            colorPopover?.close()
+            return
+        }
+        swatchButtons.removeAll()
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 102, height: 54))
+        for (index, annotationColor) in AnnotationColor.palette.enumerated() {
+            let swatch = SwatchButton(annotationColor: annotationColor,
+                                      target: self,
+                                      action: #selector(selectColor(_:)))
+            swatch.frame.origin = NSPoint(x: 6 + (index % 4) * 24, y: 6 + (index / 4) * 24)
+            container.addSubview(swatch)
+            swatchButtons.append(swatch)
+        }
+        refreshSwatchStates()
+
+        let controller = NSViewController()
+        controller.view = container
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = controller
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        colorPopover = popover
+    }
+
     // MARK: - 工具栏构建（EditorContentView 回调）
 
     func buildToolbar(into stack: NSStackView) {
@@ -268,14 +306,20 @@ final class EditorWindowController {
         }
         stack.addView(BarStyles.separator(), in: .leading)
 
-        // 颜色
-        for annotationColor in AnnotationColor.palette {
-            let swatch = SwatchButton(annotationColor: annotationColor,
-                                      target: self,
-                                      action: #selector(selectColor(_:)))
-            stack.addArrangedSubview(swatch)
-            swatchButtons.append(swatch)
-        }
+        // 颜色：只显示当前颜色色块，点击弹出调色板（对齐 Snipaste 交互，
+        // 不再常驻一排彩色圆点）
+        let color = NSButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+        color.isBordered = false
+        color.refusesFirstResponder = true
+        color.wantsLayer = true
+        color.layer?.cornerRadius = 11
+        color.layer?.borderWidth = 1.5
+        color.layer?.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
+        color.toolTip = "标注颜色"
+        color.target = self
+        color.action = #selector(toggleColorPalette(_:))
+        stack.addArrangedSubview(color)
+        colorButton = color
         stack.addView(BarStyles.separator(), in: .leading)
 
         // 线宽
@@ -307,7 +351,7 @@ final class EditorWindowController {
         redoButton = redo
 
         refreshToolStates()
-        refreshSwatchStates()
+        refreshColorButton()
     }
 
     func buildActionBar(into stack: NSStackView) {
