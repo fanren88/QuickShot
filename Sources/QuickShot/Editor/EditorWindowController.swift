@@ -264,19 +264,29 @@ final class EditorWindowController {
         colorButton?.layer?.backgroundColor = active.nsColor.cgColor
     }
 
-    /// 切换调色板弹层（色块下方展开 4×2 色格）
+    /// 切换调色板弹层（色块下方展开 4×2 色板网格）
     @objc func toggleColorPalette(_ sender: NSButton) {
         if colorPopover?.isShown == true {
             colorPopover?.close()
             return
         }
         swatchButtons.removeAll()
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 102, height: 54))
+        let item: CGFloat = 22
+        let gap: CGFloat = 6
+        let columns = 4
+        let rows = (AnnotationColor.palette.count + columns - 1) / columns
+        let width = CGFloat(columns) * item + CGFloat(columns + 1) * gap
+        let height = CGFloat(rows) * item + CGFloat(rows + 1) * gap
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor(white: 0.18, alpha: 1).cgColor
+        container.layer?.cornerRadius = 8
         for (index, annotationColor) in AnnotationColor.palette.enumerated() {
             let swatch = SwatchButton(annotationColor: annotationColor,
                                       target: self,
                                       action: #selector(selectColor(_:)))
-            swatch.frame.origin = NSPoint(x: 6 + (index % 4) * 24, y: 6 + (index / 4) * 24)
+            swatch.frame.origin = NSPoint(x: gap + CGFloat(index % columns) * (item + gap),
+                                          y: gap + CGFloat(index / columns) * (item + gap))
             container.addSubview(swatch)
             swatchButtons.append(swatch)
         }
@@ -285,6 +295,7 @@ final class EditorWindowController {
         let controller = NSViewController()
         controller.view = container
         let popover = NSPopover()
+        popover.appearance = NSAppearance(named: .darkAqua)
         popover.behavior = .transient
         popover.contentViewController = controller
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)

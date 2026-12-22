@@ -130,7 +130,7 @@ final class SwatchButton: NSButton {
         layer?.backgroundColor = annotationColor.nsColor.cgColor
         layer?.cornerRadius = diameter / 2
         layer?.borderWidth = 1
-        layer?.borderColor = NSColor.black.withAlphaComponent(0.25).cgColor
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
         isBordered = false
         refusesFirstResponder = true
         self.target = target as? AnyObject
@@ -142,10 +142,11 @@ final class SwatchButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been supported") }
 
     func setSelected(_ selected: Bool) {
+        // 深色调色板底上：选中 = 白色粗描边；未选中 = 半透明白细描边
         layer?.borderWidth = selected ? 2.5 : 1
         layer?.borderColor = selected
-            ? NSColor.controlAccentColor.cgColor
-            : NSColor.black.withAlphaComponent(0.25).cgColor
+            ? NSColor.white.cgColor
+            : NSColor.white.withAlphaComponent(0.35).cgColor
     }
 }
 
