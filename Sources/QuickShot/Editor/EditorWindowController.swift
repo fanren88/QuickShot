@@ -48,6 +48,9 @@ final class EditorWindowController {
         canvas.onDocumentChanged = { [weak self] in
             self?.refreshUndoState()
         }
+        canvas.onLineWidthChanged = { [weak self] width in
+            self?.syncWidthControl(to: width)
+        }
         let content = EditorContentView(canvas: canvas, controller: self)
 
         let editor = EditorWindow(contentRect: selectionGlobalRect,
@@ -225,6 +228,18 @@ final class EditorWindowController {
         canvas?.lineWidth = widths[sender.selectedSegment]
     }
 
+    /// 滚轮调节后把「细中粗」控件同步到最接近的档位
+    private func syncWidthControl(to width: CGFloat) {
+        let widths: [CGFloat] = [2, 4, 8]
+        var nearest = 0
+        var best = CGFloat.greatestFiniteMagnitude
+        for (index, candidate) in widths.enumerated() where abs(candidate - width) < best {
+            best = abs(candidate - width)
+            nearest = index
+        }
+        widthControl?.selectedSegment = nearest
+    }
+
     @objc func undoAction() {
         canvas?.undo()
     }
@@ -366,22 +381,27 @@ final class EditorWindowController {
     }
 
     func buildActionBar(into stack: NSStackView) {
-        let cancel = BarStyles.actionButton(title: "取消")
+        // Snipaste 式图标动作栏（无文字按钮）
+        let cancel = BarStyles.iconActionButton(symbolName: "xmark", fallbacks: ["x"], text: "×",
+                                                tooltip: "取消 (Esc)", primary: false)
         cancel.target = self
         cancel.action = #selector(cancelAction)
         stack.addArrangedSubview(cancel)
 
-        let pin = BarStyles.actionButton(title: "贴图")
+        let pin = BarStyles.iconActionButton(symbolName: "pin", fallbacks: ["pin.fill", "pinned"], text: "钉",
+                                             tooltip: "贴图（钉在屏幕上）", primary: false)
         pin.target = self
         pin.action = #selector(pinAction)
         stack.addArrangedSubview(pin)
 
-        let save = BarStyles.actionButton(title: "保存")
+        let save = BarStyles.iconActionButton(symbolName: "square.and.arrow.down", fallbacks: ["arrow.down.folder"], text: "存",
+                                              tooltip: "保存 PNG (⌘S)", primary: false)
         save.target = self
         save.action = #selector(saveAction)
         stack.addArrangedSubview(save)
 
-        let copy = BarStyles.actionButton(title: "复制", primary: true)
+        let copy = BarStyles.iconActionButton(symbolName: "doc.on.doc", fallbacks: ["doc.on.clipboard", "doc"], text: "复",
+                                              tooltip: "复制到剪贴板 (Enter)", primary: true)
         copy.target = self
         copy.action = #selector(copyAction)
         stack.addArrangedSubview(copy)

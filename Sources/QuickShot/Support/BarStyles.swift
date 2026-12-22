@@ -42,12 +42,37 @@ enum BarStyles {
     /// 符号图标缓存（SF Symbol 首次加载有开销，编辑器每次打开都用到）
     private static var symbolCache: [String: NSImage] = [:]
 
-    /// 符号图标，带备用与最终文字兜底
-    static func symbol(_ name: String, fallbacks: [String] = [], text: String? = nil) -> NSImage {
-        if let cached = symbolCache[name] { return cached }
-        let image = resolveSymbol(name, fallbacks: fallbacks, text: text)
-        symbolCache[name] = image
+    /// 符号图标，带备用与最终文字兜底；pointSize 指定时应用首选配置
+    static func symbol(_ name: String, fallbacks: [String] = [], text: String? = nil,
+                       pointSize: CGFloat? = nil) -> NSImage {
+        let key = pointSize.map { "\(name)@\(Int($0))" } ?? name
+        if let cached = symbolCache[key] { return cached }
+        var image = resolveSymbol(name, fallbacks: fallbacks, text: text)
+        if let pointSize {
+            let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+            image = image.withSymbolConfiguration(config) ?? image
+        }
+        symbolCache[key] = image
         return image
+    }
+
+    /// 动作图标按钮（编辑器动作栏用：深色底/强调底 + 白色图标，无文字）
+    static func iconActionButton(symbolName: String, fallbacks: [String] = [],
+                                 text: String, tooltip: String, primary: Bool) -> NSButton {
+        let button = NSButton(image: symbol(symbolName, fallbacks: fallbacks, text: text, pointSize: 13),
+                              target: nil, action: nil)
+        button.isBordered = false
+        button.refusesFirstResponder = true
+        button.toolTip = tooltip
+        button.imageScaling = .scaleProportionallyDown
+        button.contentTintColor = .white
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 6
+        button.layer?.backgroundColor = (primary ? NSColor.controlAccentColor
+                                                 : NSColor(white: 0.30, alpha: 0.9)).cgColor
+        button.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        return button
     }
 
     private static func resolveSymbol(_ name: String, fallbacks: [String], text: String?) -> NSImage {

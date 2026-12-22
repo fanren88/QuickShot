@@ -172,7 +172,7 @@ final class LongCaptureBarView: NSStackView {
         statusLabel.textColor = .white
         statusLabel.alignment = .center
         // 固定宽度：数字增长（0 → 60000）不改变工具栏尺寸，文字不会被裁
-        statusLabel.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        statusLabel.widthAnchor.constraint(equalToConstant: 210).isActive = true
         addArrangedSubview(statusLabel)
 
         let cancelButton = BarStyles.actionButton(title: "取消")

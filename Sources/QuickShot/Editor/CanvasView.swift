@@ -141,6 +141,18 @@ final class CanvasView: NSView {
         }
     }
 
+    var onLineWidthChanged: ((CGFloat) -> Void)?
+
+    /// 滚轮调节画笔粗细（对齐 Snipaste：画布上滚动即可 1-12pt 连续调节）
+    override func scrollWheel(with event: NSEvent) {
+        guard abs(event.deltaY) > 0.01 else { return }
+        let next = min(max(lineWidth + (event.deltaY > 0 ? 1 : -1), 1), 12)
+        if next != lineWidth {
+            lineWidth = next
+            onLineWidthChanged?(lineWidth)
+        }
+    }
+
     // MARK: - 键盘（Delete 删除选中）
 
     override func keyDown(with event: NSEvent) {
