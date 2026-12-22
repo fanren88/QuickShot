@@ -40,8 +40,6 @@ enum Constants {
     static let bundleIdentifier = "com.azure.quickshot"
     /// 截图
     static let hotkeyScreenshot = (keyCode: kVK_ANSI_S, modifiers: UInt32(optionKey | shiftKey))
-    /// 取色
-    static let hotkeyColor = (keyCode: kVK_ANSI_C, modifiers: UInt32(optionKey | shiftKey))
     /// 录屏
     static let hotkeyRecord = (keyCode: kVK_ANSI_W, modifiers: UInt32(optionKey | shiftKey))
     /// 滚动长截图
@@ -55,7 +53,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private lazy var selection = SelectionController()
     private let pinManager = PinManager()
-    private let colorPicker = ColorPickerService()
 
     private var recordMenuItem: NSMenuItem?
     private var longCaptureMenuItem: NSMenuItem?
@@ -116,10 +113,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(autoLaunch)
         autoLaunchMenuItem = autoLaunch
 
-        let color = NSMenuItem(title: "取色", action: #selector(pickColor), keyEquivalent: "")
-        color.target = self
-        menu.addItem(color)
-
         let closePins = NSMenuItem(title: "关闭所有贴图", action: #selector(closeAllPins), keyEquivalent: "")
         closePins.target = self
         menu.addItem(closePins)
@@ -137,10 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.register(keyCode: Constants.hotkeyScreenshot.keyCode,
                          modifiers: Constants.hotkeyScreenshot.modifiers) { [weak self] in
             self?.startScreenshot()
-        }
-        hotkeys.register(keyCode: Constants.hotkeyColor.keyCode,
-                         modifiers: Constants.hotkeyColor.modifiers) { [weak self] in
-            self?.pickColor()
         }
         hotkeys.register(keyCode: Constants.hotkeyRecord.keyCode,
                          modifiers: Constants.hotkeyRecord.modifiers) { [weak self] in
@@ -211,10 +200,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }
-    }
-
-    @objc private func pickColor() {
-        colorPicker.begin()
     }
 
     @objc private func closeAllPins() {
