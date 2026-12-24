@@ -68,4 +68,4 @@ Multi-window capture, screenshot translation, customizable hotkeys, system-audio
 
 ## License
 
-For personal use. All rights reserved by the author.
+Released under the [MIT License](LICENSE).
