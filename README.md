@@ -1,5 +1,7 @@
 # QuickShot
 
+[English](README_EN.md) | 中文
+
 macOS 截图标注工具（对标 iShot 核心功能），纯原生 Swift 编写，无需 Xcode。
 
 ## 功能
