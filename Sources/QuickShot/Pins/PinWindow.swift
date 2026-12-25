@@ -33,7 +33,7 @@ final class PinManager {
     }
 }
 
-/// 贴图窗口：置顶、跨 Space、可拖动、滚轮缩放
+/// 贴图窗口：置顶、跨 Space、可拖动、滚轮缩放、双击关闭
 final class PinWindow: NSWindow {
 
     override var canBecomeKey: Bool { true }
@@ -41,9 +41,8 @@ final class PinWindow: NSWindow {
     private let imageView = NSImageView()
     private let image: CGImage
     private let naturalSize: NSSize
-    private var scale: CGFloat = 1
+    private var scale: CGFloat { frame.width / naturalSize.width }
     let pinToolbar = PinToolbar()
-    private var dragStartGlobal: NSPoint?
 
     init(image: CGImage, scale pixelScale: CGFloat) {
         self.image = image
@@ -61,13 +60,14 @@ final class PinWindow: NSWindow {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         isMovableByWindowBackground = false
 
-        let content = PinContentView()
+        let content = PinContentView(frame: NSRect(origin: .zero, size: naturalSize))
         content.wantsLayer = true
         content.layer?.borderColor = NSColor.black.withAlphaComponent(0.3).cgColor
         content.layer?.borderWidth = 1
         content.layer?.cornerRadius = 6
         content.layer?.masksToBounds = true
 
+        imageView.frame = content.bounds
         imageView.image = NSImage(cgImage: image, size: naturalSize)
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.autoresizingMask = [.width, .height]
@@ -87,23 +87,40 @@ final class PinWindow: NSWindow {
     }
 
     private func layoutToolbar() {
-        let size = pinToolbar.fittingSize
+        let size = pinToolbar.toolbarSize
         pinToolbar.setFrameSize(size)
         pinToolbar.setFrameOrigin(NSPoint(x: frame.width - size.width - 8, y: 8))
     }
 
     func zoom(by factor: CGFloat) {
-        let newScale = min(max(scale * factor, 0.25), 4)
+        let newScale = PinResize.clamp(scale * factor)
         guard abs(newScale - scale) > 0.001 else { return }
         let anchorRatio = NSPoint(x: frame.midX, y: frame.midY)
-        scale = newScale
-        let size = NSSize(width: naturalSize.width * scale, height: naturalSize.height * scale)
+        let size = NSSize(width: naturalSize.width * newScale, height: naturalSize.height * newScale)
         var newFrame = frame
         newFrame.size = size
         newFrame.origin.x = anchorRatio.x - size.width / 2
         newFrame.origin.y = anchorRatio.y - size.height / 2
         setFrame(newFrame, display: true, animate: false)
         layoutToolbar()
+    }
+
+    func resize(_ handle: PinResize, from start: NSRect, delta: CGSize) {
+        let next = handle.frame(from: start, delta: delta, naturalSize: naturalSize)
+        setFrame(next, display: true, animate: false)
+        layoutToolbar()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.charactersIgnoringModifiers {
+        case "+", "=": zoom(by: 1.1)
+        case "-": zoom(by: 1 / 1.1)
+        default: super.keyDown(with: event)
+        }
     }
 
     func copyImage() {
@@ -124,6 +141,7 @@ final class PinWindow: NSWindow {
 final class PinToolbar: NSView {
 
     private let stack = NSStackView()
+    var toolbarSize: NSSize { stack.fittingSize }
 
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
@@ -168,45 +186,83 @@ final class PinToolbar: NSView {
     }
 }
 
-/// 贴图内容视图：拖动窗口 + 悬停工具条
+/// 贴图内容视图：拖动窗口 + 悬停工具条 + 双击关闭
 final class PinContentView: NSView {
 
-    var pin: PinWindow?
-
+    weak var pin: PinWindow?
+    private var drag: (point: NSPoint, frame: NSRect, handle: PinResize?)?
     private var trackingArea: NSTrackingArea?
-    private var dragOrigin: NSPoint?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
-                                  owner: self, userInfo: nil)
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved,
+                                  .activeAlways, .inVisibleRect, .cursorUpdate], owner: self)
         addTrackingArea(area)
         trackingArea = area
     }
 
+    // 让贴图接收第一次拖动，只有工具栏按钮独立处理点击。
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return hit is NSButton ? hit : self
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func handle(at event: NSEvent) -> PinResize? {
+        PinResize(point: convert(event.locationInWindow, from: nil), size: bounds.size)
+    }
+
+    private func updateCursor(_ event: NSEvent) {
+        guard let handle = handle(at: event) else { NSCursor.arrow.set(); return }
+        if handle.x == 0 { NSCursor.resizeUpDown.set() }
+        else if handle.y == 0 { NSCursor.resizeLeftRight.set() }
+        else if handle.x == handle.y { ResizeCursor.ascending.set() }
+        else { ResizeCursor.descending.set() }
+    }
+
+    override func cursorUpdate(with event: NSEvent) { updateCursor(event) }
+    override func mouseMoved(with event: NSEvent) { updateCursor(event) }
+
     override func mouseDown(with event: NSEvent) {
-        window?.makeKey()
-        dragOrigin = event.locationInWindow
-        pin?.pinToolbar.isHidden = true
+        guard let pin else { return }
+        pin.makeKey()
+        if event.clickCount >= 2 {
+            PinManager.shared.remove(pin)
+            return
+        }
+        drag = (pin.convertPoint(toScreen: event.locationInWindow), pin.frame, handle(at: event))
+        pin.pinToolbar.isHidden = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let origin = dragOrigin, let window else { return }
-        let current = event.locationInWindow
-        let delta = CGSize(width: current.x - origin.x, height: current.y - origin.y)
-        window.setFrameOrigin(NSPoint(x: window.frame.origin.x + delta.width,
-                                      y: window.frame.origin.y + delta.height))
+        guard let drag, let pin else { return }
+        let point = pin.convertPoint(toScreen: event.locationInWindow)
+        let delta = CGSize(width: point.x - drag.point.x, height: point.y - drag.point.y)
+        if let handle = drag.handle {
+            pin.resize(handle, from: drag.frame, delta: delta)
+        } else {
+            pin.setFrameOrigin(drag.frame.offsetBy(dx: delta.width, dy: delta.height).origin)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        drag = nil
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        pin?.pinToolbar.isHidden = !inside
+        if inside { updateCursor(event) } else { NSCursor.arrow.set() }
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard drag == nil else { return }
         pin?.pinToolbar.isHidden = false
+        updateCursor(event)
     }
 
     override func mouseExited(with event: NSEvent) {
         pin?.pinToolbar.isHidden = true
+        if drag == nil { NSCursor.arrow.set() }
     }
 }
 

@@ -1,6 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
-import ServiceManagement
 
 /// 状态栏图标（程序化绘制，模板样式）
 enum StatusIcon {
@@ -35,31 +33,22 @@ enum StatusIcon {
     }
 }
 
-/// 常量：快捷键、默认值
-enum Constants {
-    static let bundleIdentifier = "com.azure.quickshot"
-    /// 截图
-    static let hotkeyScreenshot = (keyCode: kVK_ANSI_S, modifiers: UInt32(optionKey | shiftKey))
-    /// 录屏
-    static let hotkeyRecord = (keyCode: kVK_ANSI_W, modifiers: UInt32(optionKey | shiftKey))
-    /// 滚动长截图
-    static let hotkeyLongCapture = (keyCode: kVK_ANSI_L, modifiers: UInt32(optionKey | shiftKey))
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let hotkeys = HotkeyCenter.shared
 
     private lazy var selection = SelectionController()
-    private let pinManager = PinManager()
 
+    private var shotMenuItem: NSMenuItem?
     private var recordMenuItem: NSMenuItem?
     private var longCaptureMenuItem: NSMenuItem?
-    private var autoLaunchMenuItem: NSMenuItem?
+    /// 录入快捷键期间暂停全局热键，避免录制时误触发
+    private var hotkeysSuspended = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
+        setupSettings()
         registerHotkeys()
         CaptureEngine.warmUp()
         selection.onRegionPicked = { [weak self] mode, rect, screen in
@@ -67,84 +56,138 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        PasteboardService.finishPendingCopy()
+    }
+
     // MARK: - 状态栏
 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = StatusIcon.make()
+        statusItem = item
+        refreshStatusMenu()
+    }
+
+    private func refreshStatusMenu() {
         let menu = buildMenu()
         menu.delegate = self
-        item.menu = menu
-        statusItem = item
+        statusItem?.menu = menu
     }
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let shot = NSMenuItem(title: "截图", action: #selector(startScreenshot), keyEquivalent: "")
+        let shot = NSMenuItem(title: L10n.text("截图", "Screenshot"), action: #selector(startScreenshot), keyEquivalent: "")
         shot.target = self
         menu.addItem(shot)
+        shotMenuItem = shot
 
-        let delay = NSMenuItem(title: "延时截图", action: nil, keyEquivalent: "")
-        let delayMenu = NSMenu()
-        for (label, seconds) in [("1 秒", 1), ("3 秒", 3), ("5 秒", 5)] {
-            let item = NSMenuItem(title: label, action: #selector(startDelayedScreenshot(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = seconds
-            delayMenu.addItem(item)
-        }
-        menu.setSubmenu(delayMenu, for: delay)
-        menu.addItem(delay)
-
-        let record = NSMenuItem(title: "录屏", action: #selector(toggleRecording), keyEquivalent: "")
+        let record = NSMenuItem(title: L10n.text("录屏", "Screen Recording"), action: #selector(toggleRecording), keyEquivalent: "")
         record.target = self
         menu.addItem(record)
         recordMenuItem = record
 
-        let longCapture = NSMenuItem(title: "滚动长截图", action: #selector(toggleLongCapture), keyEquivalent: "")
+        let longCapture = NSMenuItem(title: L10n.text("滚动长截图", "Scrolling Capture"), action: #selector(toggleLongCapture), keyEquivalent: "")
         longCapture.target = self
         menu.addItem(longCapture)
         longCaptureMenuItem = longCapture
 
         menu.addItem(.separator())
 
-        let autoLaunch = NSMenuItem(title: "开机自动启动", action: #selector(toggleAutoLaunch), keyEquivalent: "")
-        autoLaunch.target = self
-        menu.addItem(autoLaunch)
-        autoLaunchMenuItem = autoLaunch
+        let settings = NSMenuItem(title: L10n.text("设置…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
 
-        let closePins = NSMenuItem(title: "关闭所有贴图", action: #selector(closeAllPins), keyEquivalent: "")
+        let closePins = NSMenuItem(title: L10n.text("关闭所有贴图", "Close All Pins"), action: #selector(closeAllPins), keyEquivalent: "")
         closePins.target = self
         menu.addItem(closePins)
 
         menu.addItem(.separator())
 
-        // 版本项（只读展示）
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "?"
-        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "?"
-        let versionItem = NSMenuItem(title: "版本 \(version) (\(build))", action: nil, keyEquivalent: "")
-        versionItem.isEnabled = false
-        menu.addItem(versionItem)
-
-        let quit = NSMenuItem(title: "退出 QuickShot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: L10n.text("退出 QuickShot", "Quit QuickShot"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
         return menu
     }
 
     // MARK: - 快捷键
 
+    private func setupSettings() {
+        let settings = SettingsController.shared
+        settings.onLanguageChanged = { [weak self] in self?.refreshStatusMenu() }
+        settings.onRecordingChanged = { [weak self] recording in
+            guard let self else { return }
+            self.hotkeysSuspended = recording
+            if recording {
+                self.hotkeys.unregisterAll()
+            } else {
+                self.registerHotkeys()
+            }
+        }
+        settings.onApply = { [weak self] action, chord in
+            guard let self else { return L10n.text("应用已退出", "QuickShot has quit.") }
+            return self.applyHotkey(chord, to: action)
+        }
+        settings.onResetAll = { [weak self] in
+            HotkeyStore.resetAll()
+            self?.registerHotkeys()
+        }
+    }
+
+    @objc private func openSettings() {
+        SettingsController.shared.show()
+    }
+
+    /// 按当前存储重新注册全部全局热键。录入快捷键时保持暂停。
     private func registerHotkeys() {
-        hotkeys.register(keyCode: Constants.hotkeyScreenshot.keyCode,
-                         modifiers: Constants.hotkeyScreenshot.modifiers) { [weak self] in
-            self?.startScreenshot()
+        hotkeys.unregisterAll()
+        guard !hotkeysSuspended else { return }
+
+        register(.screenshot) { [weak self] in self?.startScreenshot() }
+        register(.recording) { [weak self] in self?.toggleRecording() }
+        register(.longCapture) { [weak self] in self?.toggleLongCapture() }
+    }
+
+    private func register(_ action: HotkeyStore.Action, handler: @escaping () -> Void) {
+        guard let chord = HotkeyStore.currentChord(for: action) else { return }
+        _ = hotkeys.register(keyCode: chord.keyCode,
+                             modifiers: chord.modifiers,
+                             action: action.rawValue,
+                             handler: handler)
+    }
+
+    /// 写入新键位并探测能否注册。失败时回滚到原来的键。
+    private func applyHotkey(_ chord: HotkeyStore.Chord?, to action: HotkeyStore.Action) -> String? {
+        let previous = HotkeyStore.currentChord(for: action)
+        HotkeyStore.setChord(chord, for: action)
+
+        if let chord {
+            let ok = hotkeys.register(keyCode: chord.keyCode,
+                                      modifiers: chord.modifiers,
+                                      action: action.rawValue,
+                                      handler: handler(for: action))
+            // 录入快捷键期间全局热键保持暂停
+            if hotkeysSuspended {
+                hotkeys.unregister(action: action.rawValue)
+            }
+            if !ok {
+                HotkeyStore.setChord(previous, for: action)
+                if !hotkeysSuspended {
+                    registerHotkeys()
+                }
+                return L10n.text("无法注册该快捷键，可能已被占用", "This shortcut may already be in use.")
+            }
+        } else if !hotkeysSuspended {
+            hotkeys.unregister(action: action.rawValue)
         }
-        hotkeys.register(keyCode: Constants.hotkeyRecord.keyCode,
-                         modifiers: Constants.hotkeyRecord.modifiers) { [weak self] in
-            self?.toggleRecording()
-        }
-        hotkeys.register(keyCode: Constants.hotkeyLongCapture.keyCode,
-                         modifiers: Constants.hotkeyLongCapture.modifiers) { [weak self] in
-            self?.toggleLongCapture()
+        return nil
+    }
+
+    private func handler(for action: HotkeyStore.Action) -> () -> Void {
+        switch action {
+        case .screenshot: return { [weak self] in self?.startScreenshot() }
+        case .recording: return { [weak self] in self?.toggleRecording() }
+        case .longCapture: return { [weak self] in self?.toggleLongCapture() }
         }
     }
 
@@ -152,14 +195,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func startScreenshot() {
         Task { @MainActor in
-            await selection.begin(mode: .screenshot)
-        }
-    }
-
-    @objc private func startDelayedScreenshot(_ sender: NSMenuItem) {
-        let seconds = sender.representedObject as? Int ?? 1
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
             await selection.begin(mode: .screenshot)
         }
     }
@@ -174,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         } else {
-            presentVersionAlert(feature: "录屏", version: "15.0")
+            presentVersionAlert(feature: L10n.text("录屏", "Screen Recording"), version: "15.0")
         }
     }
 
@@ -188,29 +223,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         } else {
-            presentVersionAlert(feature: "滚动长截图", version: "14.0")
-        }
-    }
-
-    @objc private func toggleAutoLaunch() {
-        let service = SMAppService.mainApp
-        do {
-            if service.status == .enabled {
-                try service.unregister()
-            } else {
-                try service.register()
-            }
-        } catch {
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.messageText = "设置开机自启动失败"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
+            presentVersionAlert(feature: L10n.text("滚动长截图", "Scrolling Capture"), version: "14.0")
         }
     }
 
     @objc private func closeAllPins() {
-        pinManager.closeAll()
+        PinManager.shared.closeAll()
     }
 
     // MARK: - 选区回调（录屏 / 滚动长截图）
@@ -221,13 +239,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if #available(macOS 15.0, *) {
                 RecordingController.shared.prepare(region: rect, screen: screen)
             } else {
-                presentVersionAlert(feature: "录屏", version: "15.0")
+                presentVersionAlert(feature: L10n.text("录屏", "Screen Recording"), version: "15.0")
             }
         case .scroll:
             if #available(macOS 14.0, *) {
                 LongCaptureController.shared.start(region: rect, screen: screen)
             } else {
-                presentVersionAlert(feature: "滚动长截图", version: "14.0")
+                presentVersionAlert(feature: L10n.text("滚动长截图", "Scrolling Capture"), version: "14.0")
             }
         default:
             break
@@ -239,8 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func presentVersionAlert(feature: String, version: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "\(feature)需要更高版本的 macOS"
-        alert.informativeText = "此功能需要 macOS \(version) 或更高版本，当前系统不支持。"
+        alert.messageText = L10n.text("\(feature)需要更高版本的 macOS", "\(feature) requires a newer macOS version")
+        alert.informativeText = L10n.text("此功能需要 macOS \(version) 或更高版本，当前系统不支持。", "This feature requires macOS \(version) or later.")
         alert.runModal()
     }
 }
@@ -250,17 +268,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        shotMenuItem?.title = menuTitle(L10n.text("截图", "Screenshot"), action: .screenshot)
         if #available(macOS 15.0, *) {
-            recordMenuItem?.title = RecordingController.shared.isRecording ? "停止录屏" : "录屏（区域）"
+            let recordTitle = RecordingController.shared.isRecording ? L10n.text("停止录屏", "Stop Recording") : L10n.text("录屏（区域）", "Record Area")
+            recordMenuItem?.title = menuTitle(recordTitle, action: .recording)
         } else {
-            recordMenuItem?.title = "录屏（需 macOS 15）"
+            recordMenuItem?.title = L10n.text("录屏（需 macOS 15）", "Record Area (requires macOS 15)")
         }
         if #available(macOS 14.0, *) {
-            longCaptureMenuItem?.title = LongCaptureController.shared.isActive
-                ? "完成滚动截图" : "滚动长截图"
+            let longTitle = LongCaptureController.shared.isActive ? L10n.text("完成滚动截图", "Finish Scrolling Capture") : L10n.text("滚动长截图", "Scrolling Capture")
+            longCaptureMenuItem?.title = menuTitle(longTitle, action: .longCapture)
         } else {
-            longCaptureMenuItem?.title = "滚动长截图（需 macOS 14）"
+            longCaptureMenuItem?.title = L10n.text("滚动长截图（需 macOS 14）", "Scrolling Capture (requires macOS 14)")
         }
-        autoLaunchMenuItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    private func menuTitle(_ title: String, action: HotkeyStore.Action) -> String {
+        guard let chord = HotkeyStore.currentChord(for: action) else { return title }
+        return "\(title)    \(HotkeyStore.displayString(chord))"
     }
 }

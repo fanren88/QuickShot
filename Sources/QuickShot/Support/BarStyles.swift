@@ -61,9 +61,7 @@ enum BarStyles {
                                  text: String, tooltip: String, primary: Bool) -> NSButton {
         let button = NSButton(image: symbol(symbolName, fallbacks: fallbacks, text: text, pointSize: 13),
                               target: nil, action: nil)
-        button.isBordered = false
-        button.refusesFirstResponder = true
-        button.toolTip = tooltip
+        prepareIconButton(button, tooltip: tooltip)
         button.imageScaling = .scaleProportionallyDown
         button.contentTintColor = .white
         button.wantsLayer = true
@@ -73,6 +71,17 @@ enum BarStyles {
         button.widthAnchor.constraint(equalToConstant: 34).isActive = true
         button.heightAnchor.constraint(equalToConstant: 26).isActive = true
         return button
+    }
+
+    /// NSButton 默认标题是 Button，中文系统会显示成「按钮」。图标按钮必须清掉标题。
+    static func prepareIconButton(_ button: NSButton, tooltip: String) {
+        button.title = ""
+        button.alternateTitle = ""
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.refusesFirstResponder = true
+        button.toolTip = tooltip
+        button.setAccessibilityLabel(tooltip)
     }
 
     private static func resolveSymbol(_ name: String, fallbacks: [String], text: String?) -> NSImage {
@@ -95,30 +104,117 @@ enum BarStyles {
         return image
     }
 
-    static func toolIcon(_ tool: AnnotationTool) -> NSImage {
-        let fallbacks: [String]
-        let text: String
-        switch tool {
-        case .select: fallbacks = ["hand.draw"]; text = "移动"
-        case .arrow: fallbacks = ["arrow.up.forward"]; text = "箭头"
-        case .rectangle: fallbacks = ["rectangle"]; text = "矩形"
-        case .ellipse: fallbacks = ["oval", "circle"]; text = "椭圆"
-        case .pen: fallbacks = ["pencil.tip"]; text = "画笔"
-        case .text: fallbacks = ["character.textbox"]; text = "文字"
-        case .counter: fallbacks = ["number"]; text = "序号"
-        case .mosaic: fallbacks = ["grid", "circle.grid.cross"]; text = "马赛克"
-        case .highlight: fallbacks = ["pencil.and.outline"]; text = "高亮"
+    /// 非模板图像，保留像素明暗和遮挡色。双层描边让黑白色在浅深背景上都可见。
+    static func maskIcon(_ tool: AnnotationTool, color: AnnotationColor) -> NSImage {
+        let image = NSImage(size: NSSize(width: 20, height: 20))
+        image.lockFocus()
+        let rect = NSRect(x: 2, y: 2, width: 16, height: 16)
+        let outline = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
+        NSGraphicsContext.saveGraphicsState()
+        outline.addClip()
+        if tool == .solidMask {
+            color.nsColor.setFill()
+            rect.fill()
+        } else {
+            let shades: [CGFloat] = [0.32, 0.92, 0.57, 0.76,
+                                     0.74, 0.46, 0.89, 0.22,
+                                     0.94, 0.24, 0.65, 0.83,
+                                     0.52, 0.79, 0.35, 0.57]
+            for (index, shade) in shades.enumerated() {
+                NSColor(white: shade, alpha: 1).setFill()
+                NSRect(x: 2 + (index % 4) * 4, y: 2 + (index / 4) * 4, width: 4, height: 4).fill()
+            }
         }
-        return symbol(tool.symbolName, fallbacks: fallbacks, text: text)
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.black.withAlphaComponent(0.4).setStroke()
+        outline.lineWidth = 2
+        outline.stroke()
+        NSColor.white.withAlphaComponent(0.8).setStroke()
+        outline.lineWidth = 1
+        outline.stroke()
+        image.unlockFocus()
+        return image
     }
 
-    /// 图标按钮（无边界，激活时高亮）
+    static func toolIcon(_ tool: AnnotationTool) -> NSImage {
+        switch tool {
+        case .select: return symbol("arrow.up.and.down.and.arrow.left.and.right", fallbacks: ["hand.draw", "arrow.up.and.down.and.arrow.left.and.right"], text: L10n.text("移动", "Move"))
+        case .arrow: return symbol("arrow.up.right", fallbacks: ["arrow.up.forward"], text: L10n.text("箭头", "Arrow"))
+        case .rectangle: return symbol("rectangle", fallbacks: ["rectangle"], text: L10n.text("矩形", "Rectangle"))
+        case .ellipse: return symbol("circle", fallbacks: ["oval", "circle"], text: L10n.text("椭圆", "Ellipse"))
+        case .pen: return symbol("scribble", fallbacks: ["pencil.tip"], text: L10n.text("画笔", "Pen"))
+        case .text: return textToolIcon
+        case .counter: return symbol("list.number", fallbacks: ["number"], text: L10n.text("序号", "Number"))
+        case .mosaic: return symbol("circle.grid.hex", fallbacks: ["grid", "circle.grid.cross"], text: L10n.text("马赛克", "Mosaic"))
+        case .solidMask: return symbol("square.fill", fallbacks: ["rectangle.fill"], text: L10n.text("遮挡", "Mask"))
+        case .highlight: return symbol("highlighter", fallbacks: ["pencil.and.outline"], text: L10n.text("高亮", "Highlight"))
+        }
+    }
+
+    // 固定的 T 形模板，避免系统根据语言替换文字标注图标。
+    private static let textToolIcon: NSImage = {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            NSColor.black.setStroke()
+            let path = NSBezierPath()
+            path.lineWidth = 2
+            path.lineJoinStyle = .round
+            path.lineCapStyle = .round
+            path.move(to: NSPoint(x: 3, y: 13))
+            path.line(to: NSPoint(x: 3, y: 15))
+            path.line(to: NSPoint(x: 15, y: 15))
+            path.line(to: NSPoint(x: 15, y: 13))
+            path.move(to: NSPoint(x: 9, y: 15))
+            path.line(to: NSPoint(x: 9, y: 3))
+            path.move(to: NSPoint(x: 6.5, y: 3))
+            path.line(to: NSPoint(x: 11.5, y: 3))
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
+    /// Snipaste 式线宽图标：一条横线，粗细对应当前档位
+    static func strokeWidthIcon(lineWidth: CGFloat) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.black.setStroke()
+        let path = NSBezierPath()
+        path.lineWidth = lineWidth
+        path.lineCapStyle = .round
+        let inset = max(2.5, lineWidth / 2)
+        path.move(to: NSPoint(x: inset, y: 9))
+        path.line(to: NSPoint(x: size.width - inset, y: 9))
+        path.stroke()
+        image.unlockFocus()
+        image.isTemplate = true
+        return image
+    }
+
+    /// 图标按钮（无边界、无文字，激活时高亮）
     static func iconButton(image: NSImage, tooltip: String) -> NSButton {
         let button = NSButton(image: image, target: nil, action: nil)
-        button.isBordered = false
-        button.refusesFirstResponder = true
-        button.toolTip = tooltip
+        prepareIconButton(button, tooltip: tooltip)
         button.imageScaling = .scaleProportionallyDown
+        button.contentTintColor = .labelColor
+        button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        return button
+    }
+
+    /// Snipaste 式当前颜色圆点：只有色块，不显示默认「按钮」标题
+    static func colorDotButton(color: NSColor, tooltip: String) -> NSButton {
+        let button = NSButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+        prepareIconButton(button, tooltip: tooltip)
+        button.imagePosition = .noImage
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 11
+        button.layer?.borderWidth = 1.5
+        button.layer?.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
+        button.layer?.backgroundColor = color.cgColor
+        button.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 22).isActive = true
         return button
     }
 
@@ -151,6 +247,9 @@ final class SwatchButton: NSButton {
     init(annotationColor: AnnotationColor, target: Any?, action: Selector) {
         self.annotationColor = annotationColor
         super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
+        title = ""
+        alternateTitle = ""
+        imagePosition = .noImage
         wantsLayer = true
         layer?.backgroundColor = annotationColor.nsColor.cgColor
         layer?.cornerRadius = diameter / 2

@@ -11,10 +11,10 @@ enum RecordingError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .requiresMacOS15: return "录屏功能需要 macOS 15 或更高版本。"
-        case .displayNotFound: return "未找到对应的显示器。"
-        case .notPermitted: return "没有屏幕录制权限，请在系统设置中授权。"
-        case .notRecording: return "当前没有进行中的录制。"
+        case .requiresMacOS15: return L10n.text("录屏功能需要 macOS 15 或更高版本。", "Screen recording requires macOS 15 or later.")
+        case .displayNotFound: return L10n.text("未找到对应的显示器。", "Display not found.")
+        case .notPermitted: return L10n.text("没有屏幕录制权限，请在系统设置中授权。", "Allow Screen Recording in System Settings.")
+        case .notRecording: return L10n.text("当前没有进行中的录制。", "No recording is in progress.")
         }
     }
 }

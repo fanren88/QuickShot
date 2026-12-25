@@ -17,13 +17,18 @@ final class EditorWindowController {
     private var completion: ((EditorOutcome) -> Void)?
     private var keyMonitor: Any?
     private var baseImage: CGImage?
+    private var copying = false
 
     // 工具栏元素引用
     private var toolButtons: [AnnotationTool: NSButton] = [:]
     private var colorButton: NSButton?
-    private var colorPopover: NSPopover?
+    private weak var paletteAnchor: NSButton?
+    private var palettePopover: NSPopover?
     private var swatchButtons: [SwatchButton] = []
-    private var widthControl: NSSegmentedControl?
+    private var widthButton: NSButton?
+    private let maskTools: [AnnotationTool] = [.mosaic, .solidMask]
+    private var maskTool: AnnotationTool = .mosaic
+    private let widthPresets: [CGFloat] = [2, 4, 8]
     private var undoButton: NSButton?
     private var redoButton: NSButton?
 
@@ -49,7 +54,7 @@ final class EditorWindowController {
             self?.refreshUndoState()
         }
         canvas.onLineWidthChanged = { [weak self] width in
-            self?.syncWidthControl(to: width)
+            self?.refreshWidthButton(width)
         }
         let content = EditorContentView(canvas: canvas, controller: self)
 
@@ -66,8 +71,11 @@ final class EditorWindowController {
 
         self.window = editor
         self.contentView = content
+        refreshToolStates()
+        refreshWidthButton(canvas.lineWidth)
         self.completion = completion
 
+        NSApp.activate(ignoringOtherApps: true)
         editor.makeKeyAndOrderFront(nil)
         editor.makeFirstResponder(canvas)
         installMonitor()
@@ -78,6 +86,7 @@ final class EditorWindowController {
     // MARK: - 结束
 
     private func finish(_ outcome: EditorOutcome) {
+        copying = false
         removeMonitor()
         window?.orderOut(nil)
         window = nil
@@ -85,8 +94,9 @@ final class EditorWindowController {
         toolButtons.removeAll()
         swatchButtons.removeAll()
         colorButton = nil
-        colorPopover = nil
-        widthControl = nil
+        palettePopover?.close()
+        palettePopover = nil
+        widthButton = nil
         undoButton = nil
         redoButton = nil
         baseImage = nil
@@ -99,9 +109,20 @@ final class EditorWindowController {
     private func installMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
-            // 文字输入时全部放行
-            if window.firstResponder is NSTextView { return event }
             guard let canvas = self.canvas else { return event }
+            // 正在写标注文字：回车确认文字，Esc 取消这次输入，其余按键交给输入框（含中文输入法）
+            if canvas.isEditingText {
+                if event.keyCode == UInt16(kVK_Escape) {
+                    canvas.cancelTextOverlay()
+                    return nil
+                }
+                if event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter) {
+                    canvas.commitTextOverlayIfNeeded()
+                    return nil
+                }
+                return event
+            }
+            if window.firstResponder is NSTextView { return event }
 
             switch event.keyCode {
             case UInt16(kVK_Escape):
@@ -148,18 +169,29 @@ final class EditorWindowController {
     }
 
     @objc func copyAction() {
-        renderComposite { [weak self] image in
-            guard let self else { return }
-            if let image {
-                PasteboardService.copy(image)
-                self.finish(.finished)
-            } else {
-                self.finish(.cancelled)
+        guard !copying, let window, let canvas, let baseImage else { return }
+        canvas.commitTextOverlayIfNeeded()
+        copying = true
+        let changeCount = NSPasteboard.general.changeCount
+        let publish: @MainActor (CGImage?) -> Void = { [weak self, weak window] image in
+            guard let self, let window, self.window === window else { return }
+            self.copying = false
+            guard let image, NSPasteboard.general.changeCount == changeCount,
+                  PasteboardService.copy(image) else {
+                NSSound.beep()
+                return
             }
+            self.finish(.finished)
+        }
+        if canvas.document.annotations.isEmpty {
+            publish(baseImage)
+        } else {
+            renderComposite(completion: publish)
         }
     }
 
     @objc func saveAction() {
+        canvas?.commitTextOverlayIfNeeded()
         renderComposite { [weak self] image in
             guard let self else { return }
             guard let image, let window = self.window else {
@@ -175,6 +207,7 @@ final class EditorWindowController {
     }
 
     @objc func pinAction() {
+        canvas?.commitTextOverlayIfNeeded()
         guard let frame = window?.frame, let canvas else { return }
         let origin = frame.origin
         let canvasWidth = canvas.bounds.width
@@ -219,25 +252,54 @@ final class EditorWindowController {
         canvas?.color = sender.annotationColor
         refreshSwatchStates()
         refreshColorButton()
-        colorPopover?.close()
+        refreshToolStates()
+        palettePopover?.close()
     }
 
-    @objc func widthChanged(_ sender: NSSegmentedControl) {
-        let widths: [CGFloat] = [2, 4, 8]
-        guard sender.selectedSegment >= 0, sender.selectedSegment < widths.count else { return }
-        canvas?.lineWidth = widths[sender.selectedSegment]
-    }
-
-    /// 滚轮调节后把「细中粗」控件同步到最接近的档位
-    private func syncWidthControl(to width: CGFloat) {
-        let widths: [CGFloat] = [2, 4, 8]
-        var nearest = 0
-        var best = CGFloat.greatestFiniteMagnitude
-        for (index, candidate) in widths.enumerated() where abs(candidate - width) < best {
-            best = abs(candidate - width)
-            nearest = index
+    private func showIconOptions(_ options: [(label: String, image: NSImage)], selected: Int?,
+                                 action: Selector, from sender: NSButton) {
+        guard shouldOpenPalette(from: sender) else { return }
+        let panel = NSView(frame: NSRect(x: 0, y: 0, width: 8 + 32 * options.count, height: 40))
+        for (index, option) in options.enumerated() {
+            let button = NSButton(image: option.image, target: self, action: action)
+            BarStyles.prepareIconButton(button, tooltip: option.label)
+            button.toolTip = nil
+            button.frame = NSRect(x: 6 + index * 32, y: 6, width: 28, height: 28)
+            button.tag = index
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 6
+            if index == selected {
+                button.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+            }
+            panel.addSubview(button)
         }
-        widthControl?.selectedSegment = nearest
+        showPalette(panel, from: sender)
+    }
+
+    @objc private func showMaskOptions(_ sender: NSButton) {
+        let options = maskTools.map { ($0.displayLabel, BarStyles.maskIcon($0, color: canvas?.color ?? .red)) }
+        showIconOptions(options, selected: maskTools.firstIndex(of: maskTool),
+                        action: #selector(chooseMask(_:)), from: sender)
+    }
+
+    @objc private func chooseMask(_ sender: NSButton) {
+        maskTool = maskTools[sender.tag]
+        canvas?.tool = maskTool
+        refreshToolStates()
+        palettePopover?.close()
+    }
+
+    @objc private func showWidthOptions(_ sender: NSButton) {
+        let options = widthPresets.map { (L10n.text("线宽 \(Int($0)) pt", "Line width \(Int($0)) pt"), widthIcon($0)) }
+        let selected = widthPresets.firstIndex { $0 == canvas?.lineWidth }
+        showIconOptions(options, selected: selected, action: #selector(chooseWidth(_:)), from: sender)
+    }
+
+    @objc private func chooseWidth(_ sender: NSButton) {
+        let width = widthPresets[sender.tag]
+        canvas?.lineWidth = width
+        refreshWidthButton(width)
+        palettePopover?.close()
     }
 
     @objc func undoAction() {
@@ -259,11 +321,17 @@ final class EditorWindowController {
     func refreshToolStates() {
         let active = canvas?.tool
         for (tool, button) in toolButtons {
-            let isActive = tool == active
+            let displayedTool = tool == .mosaic ? maskTool : tool
+            if tool == .mosaic {
+                button.image = BarStyles.maskIcon(displayedTool, color: canvas?.color ?? .red)
+                button.toolTip = L10n.text("马赛克", "Mosaic")
+                button.setAccessibilityLabel(L10n.text("马赛克，当前为\(displayedTool.displayLabel)", "Mosaic, \(displayedTool.displayLabel)"))
+            }
+            let isActive = displayedTool == active
             button.layer?.backgroundColor = isActive
                 ? NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
                 : NSColor.clear.cgColor
-            button.contentTintColor = isActive ? .white : .labelColor
+            button.contentTintColor = tool == .mosaic ? nil : (isActive ? .white : .labelColor)
         }
     }
 
@@ -279,12 +347,20 @@ final class EditorWindowController {
         colorButton?.layer?.backgroundColor = active.nsColor.cgColor
     }
 
+    private func widthIcon(_ width: CGFloat) -> NSImage {
+        BarStyles.strokeWidthIcon(lineWidth: 0.5 + width * 0.65)
+    }
+
+    private func refreshWidthButton(_ width: CGFloat) {
+        let label = L10n.text("线宽 \(Int(width)) pt（点击选择，滚轮微调）", "Line width \(Int(width)) pt (click to choose, scroll to adjust)")
+        widthButton?.image = widthIcon(width)
+        widthButton?.toolTip = label
+        widthButton?.setAccessibilityLabel(label)
+    }
+
     /// 切换调色板弹层（色块下方展开 4×2 色板网格）
     @objc func toggleColorPalette(_ sender: NSButton) {
-        if colorPopover?.isShown == true {
-            colorPopover?.close()
-            return
-        }
+        guard shouldOpenPalette(from: sender) else { return }
         swatchButtons.removeAll()
         let item: CGFloat = 22
         let gap: CGFloat = 6
@@ -306,7 +382,17 @@ final class EditorWindowController {
             swatchButtons.append(swatch)
         }
         refreshSwatchStates()
+        showPalette(container, from: sender)
+    }
 
+    private func shouldOpenPalette(from sender: NSButton) -> Bool {
+        guard let popover = palettePopover, popover.isShown else { return true }
+        let sameButton = paletteAnchor === sender
+        popover.close()
+        return !sameButton
+    }
+
+    private func showPalette(_ container: NSView, from sender: NSButton) {
         let controller = NSViewController()
         controller.view = container
         let popover = NSPopover()
@@ -314,17 +400,18 @@ final class EditorWindowController {
         popover.behavior = .transient
         popover.contentViewController = controller
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-        colorPopover = popover
+        paletteAnchor = sender
+        palettePopover = popover
     }
 
     // MARK: - 工具栏构建（EditorContentView 回调）
 
     func buildToolbar(into stack: NSStackView) {
         // 工具按钮
-        for tool in AnnotationTool.allCases {
+        for tool in AnnotationTool.allCases where tool != .solidMask {
             let button = BarStyles.iconButton(image: BarStyles.toolIcon(tool), tooltip: tool.displayLabel)
             button.target = self
-            button.action = #selector(selectTool(_:))
+            button.action = tool == .mosaic ? #selector(showMaskOptions(_:)) : #selector(selectTool(_:))
             button.wantsLayer = true
             button.layer?.cornerRadius = 6
             stack.addArrangedSubview(button)
@@ -332,76 +419,63 @@ final class EditorWindowController {
         }
         stack.addView(BarStyles.separator(), in: .leading)
 
-        // 颜色：只显示当前颜色色块，点击弹出调色板（对齐 Snipaste 交互，
-        // 不再常驻一排彩色圆点）
-        let color = NSButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
-        color.isBordered = false
-        color.refusesFirstResponder = true
-        color.wantsLayer = true
-        color.layer?.cornerRadius = 11
-        color.layer?.borderWidth = 1.5
-        color.layer?.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
-        color.toolTip = "标注颜色"
+        // 颜色：只显示当前颜色色块，点击弹出调色板（对齐 Snipaste 交互）
+        let color = BarStyles.colorDotButton(color: (canvas?.color ?? .red).nsColor,
+                                             tooltip: L10n.text("标注颜色", "Annotation color"))
         color.target = self
         color.action = #selector(toggleColorPalette(_:))
         stack.addArrangedSubview(color)
         colorButton = color
         stack.addView(BarStyles.separator(), in: .leading)
 
-        // 线宽
-        let width = NSSegmentedControl(labels: ["细", "中", "粗"],
-                                        trackingMode: .selectOne,
-                                        target: self,
-                                        action: #selector(widthChanged(_:)))
-        width.selectedSegment = 1
+        let width = BarStyles.iconButton(image: widthIcon(4), tooltip: L10n.text("线宽", "Line width"))
+        width.target = self
+        width.action = #selector(showWidthOptions(_:))
         stack.addArrangedSubview(width)
-        widthControl = width
-
+        widthButton = width
         stack.addView(BarStyles.separator(), in: .leading)
 
         // 撤销重做
-        let undo = BarStyles.iconButton(image: BarStyles.symbol("arrow.counterclockwise", fallbacks: ["arrow.uturn.backward"], text: "撤销"),
-                                        tooltip: "撤销 ⌘Z")
+        let undo = BarStyles.iconButton(image: BarStyles.symbol("arrow.counterclockwise", fallbacks: ["arrow.uturn.backward"], text: L10n.text("撤销", "Undo")),
+                                        tooltip: L10n.text("撤销 ⌘Z", "Undo ⌘Z"))
         undo.target = self
         undo.action = #selector(undoAction)
         undo.isEnabled = false
         stack.addArrangedSubview(undo)
         undoButton = undo
 
-        let redo = BarStyles.iconButton(image: BarStyles.symbol("arrow.clockwise", fallbacks: ["arrow.uturn.forward"], text: "重做"),
-                                        tooltip: "重做 ⇧⌘Z")
+        let redo = BarStyles.iconButton(image: BarStyles.symbol("arrow.clockwise", fallbacks: ["arrow.uturn.forward"], text: L10n.text("重做", "Redo")),
+                                        tooltip: L10n.text("重做 ⇧⌘Z", "Redo ⇧⌘Z"))
         redo.target = self
         redo.action = #selector(redoAction)
         redo.isEnabled = false
         stack.addArrangedSubview(redo)
         redoButton = redo
 
-        refreshToolStates()
-        refreshColorButton()
     }
 
     func buildActionBar(into stack: NSStackView) {
         // Snipaste 式图标动作栏（无文字按钮）
         let cancel = BarStyles.iconActionButton(symbolName: "xmark", fallbacks: ["x"], text: "×",
-                                                tooltip: "取消 (Esc)", primary: false)
+                                                tooltip: L10n.text("取消 (Esc)", "Cancel (Esc)"), primary: false)
         cancel.target = self
         cancel.action = #selector(cancelAction)
         stack.addArrangedSubview(cancel)
 
-        let pin = BarStyles.iconActionButton(symbolName: "pin", fallbacks: ["pin.fill", "pinned"], text: "钉",
-                                             tooltip: "贴图（钉在屏幕上）", primary: false)
+        let pin = BarStyles.iconActionButton(symbolName: "pin", fallbacks: ["pin.fill", "pinned"], text: L10n.text("钉", "Pin"),
+                                             tooltip: L10n.text("贴图（钉在屏幕上）", "Pin to screen"), primary: false)
         pin.target = self
         pin.action = #selector(pinAction)
         stack.addArrangedSubview(pin)
 
-        let save = BarStyles.iconActionButton(symbolName: "square.and.arrow.down", fallbacks: ["arrow.down.folder"], text: "存",
-                                              tooltip: "保存 PNG (⌘S)", primary: false)
+        let save = BarStyles.iconActionButton(symbolName: "square.and.arrow.down", fallbacks: ["arrow.down.folder"], text: L10n.text("存", "Save"),
+                                              tooltip: L10n.text("保存 PNG (⌘S)", "Save PNG (⌘S)"), primary: false)
         save.target = self
         save.action = #selector(saveAction)
         stack.addArrangedSubview(save)
 
-        let copy = BarStyles.iconActionButton(symbolName: "doc.on.doc", fallbacks: ["doc.on.clipboard", "doc"], text: "复",
-                                              tooltip: "复制到剪贴板 (Enter)", primary: true)
+        let copy = BarStyles.iconActionButton(symbolName: "doc.on.doc", fallbacks: ["doc.on.clipboard", "doc"], text: L10n.text("复", "Copy"),
+                                              tooltip: L10n.text("复制到剪贴板 (Enter)", "Copy to clipboard (Enter)"), primary: true)
         copy.target = self
         copy.action = #selector(copyAction)
         stack.addArrangedSubview(copy)
@@ -411,22 +485,24 @@ final class EditorWindowController {
 extension AnnotationTool {
     var displayLabel: String {
         switch self {
-        case .select: return "移动"
-        case .arrow: return "箭头"
-        case .rectangle: return "矩形"
-        case .ellipse: return "椭圆"
-        case .pen: return "画笔"
-        case .text: return "文字"
-        case .counter: return "序号"
-        case .mosaic: return "马赛克"
-        case .highlight: return "高亮"
+        case .select: return L10n.text("移动", "Move")
+        case .arrow: return L10n.text("箭头", "Arrow")
+        case .rectangle: return L10n.text("矩形", "Rectangle")
+        case .ellipse: return L10n.text("椭圆", "Ellipse")
+        case .pen: return L10n.text("画笔", "Pen")
+        case .text: return L10n.text("文字", "Text")
+        case .counter: return L10n.text("序号", "Number")
+        case .mosaic: return L10n.text("像素格", "Pixelate")
+        case .solidMask: return L10n.text("实心色块", "Solid block")
+        case .highlight: return L10n.text("高亮", "Highlight")
         }
     }
 }
 
-/// 编辑器窗口：无边框、可成为 key window
+/// 编辑器窗口：无边框、可成为 key / main window，否则无法输入文字
 final class EditorWindow: NSWindow {
     override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }
 
 /// 编辑器内容：画布铺满 + 顶部工具栏 + 底部动作栏（浮动）
@@ -438,6 +514,7 @@ final class EditorContentView: NSView {
     private unowned let controller: EditorWindowController
     private var toolChip: NSVisualEffectView?
     private var actionChip: NSVisualEffectView?
+    private var actionSize: NSSize = .zero
 
     init(canvas: CanvasView, controller: EditorWindowController) {
         self.canvas = canvas
@@ -458,13 +535,13 @@ final class EditorContentView: NSView {
         addSubview(toolChip)
         self.toolChip = toolChip
 
-        // 底部动作栏
+        // 右下角动作栏
         let actionStack = NSStackView()
         actionStack.orientation = .horizontal
         actionStack.spacing = 8
         actionStack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         controller.buildActionBar(into: actionStack)
-        let actionSize = actionStack.fittingSize
+        actionSize = actionStack.fittingSize
         let actionChip = BarStyles.chipContainer(width: actionSize.width, height: actionSize.height)
         actionChip.addSubview(actionStack)
         actionStack.frame = NSRect(origin: .zero, size: actionSize)
@@ -487,8 +564,14 @@ final class EditorContentView: NSView {
         guard let toolChip, let actionChip else { return }
         let toolSize = toolChip.bounds.size
         toolChip.frame.origin = NSPoint(x: (bounds.width - toolSize.width) / 2, y: 10)
-        let actionSize = actionChip.bounds.size
-        actionChip.frame.origin = NSPoint(x: (bounds.width - actionSize.width) / 2,
-                                           y: bounds.height - actionSize.height - 10)
+        // 先收窄边距，仅在选区放不下完整动作栏时等比缩小。
+        guard !bounds.isEmpty, actionSize.width > 0, actionSize.height > 0 else { return }
+        let scale = min(1, bounds.width / actionSize.width, bounds.height / actionSize.height)
+        let width = actionSize.width * scale
+        let height = actionSize.height * scale
+        actionChip.frame = NSRect(x: max(0, bounds.width - width - 10),
+                                  y: max(0, bounds.height - height - 10),
+                                  width: width, height: height)
+        actionChip.bounds = NSRect(origin: .zero, size: actionSize)
     }
 }

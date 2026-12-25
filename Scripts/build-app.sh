@@ -2,23 +2,28 @@
 # QuickShot 打包脚本：构建 release 二进制 → 组装 QuickShot.app（图标/Info.plist）→ 签名
 # 用法: ./Scripts/build-app.sh [debug|release] [--open|--install]
 #
-# 版本号：读 VERSION 文件（主版本.次版本，如 1.2），
-# build 号自动取 git 提交数（每提交一次 +1），无 git 时回退日期。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG="${1:-release}"
 OPEN_APP="${2:-}"
 
-if [ -f VERSION ]; then
-    SHORT_VERSION=$(tr -d '[:space:]' < VERSION)
-else
-    SHORT_VERSION="0.0"
-fi
-if git rev-parse HEAD >/dev/null 2>&1; then
-    BUILD_NUMBER=$(git rev-list --count HEAD)
-else
-    BUILD_NUMBER=$(date +%Y%m%d)
+# 仅在发布内容变化时递增次版本号。手动指定新版本时直接使用。
+SHORT_VERSION=$(cat VERSION)
+[[ "$SHORT_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "VERSION 应为主版本.次版本" >&2; exit 1; }
+if [ "$CONFIG" = release ]; then
+    SOURCE_HASH=$(
+        {
+            shasum -a 256 Package.swift Scripts/build-app.sh Scripts/gen_icon.swift
+            find Sources -type f ! -name .DS_Store -exec shasum -a 256 {} + | LC_ALL=C sort
+        } | shasum -a 256 | cut -d ' ' -f1
+    )
+    if [ -f VERSION.sha256 ]; then
+        read -r LAST_VERSION LAST_HASH < VERSION.sha256
+        if [ "$SHORT_VERSION" = "$LAST_VERSION" ] && [ "$SOURCE_HASH" != "$LAST_HASH" ]; then
+            SHORT_VERSION="${SHORT_VERSION%.*}.$((10#${SHORT_VERSION#*.} + 1))"
+        fi
+    fi
 fi
 
 echo "==> swift build -c $CONFIG"
@@ -30,7 +35,7 @@ APP="$APP_DIR/QuickShot.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-echo "==> 版本 $SHORT_VERSION (build $BUILD_NUMBER)"
+echo "==> 版本 $SHORT_VERSION"
 echo "==> 拷贝二进制"
 cp "$BIN" "$APP/Contents/MacOS/QuickShot"
 
@@ -59,7 +64,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>$SHORT_VERSION</string>
     <key>CFBundleVersion</key>
-    <string>$BUILD_NUMBER</string>
+    <string>$SHORT_VERSION</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -107,7 +112,11 @@ else
     codesign --force --sign - "$APP"
 fi
 
-echo "==> 完成: $APP ($SHORT_VERSION build $BUILD_NUMBER)"
+if [ "$CONFIG" = release ]; then
+    echo "$SHORT_VERSION" > VERSION
+    echo "$SHORT_VERSION $SOURCE_HASH" > VERSION.sha256
+fi
+echo "==> 完成: $APP 版本 $SHORT_VERSION"
 
 if [ "$OPEN_APP" = "--install" ]; then
     # 安装到 /Applications（权威副本；聚焦/启动台从这里解析），并从那里启动

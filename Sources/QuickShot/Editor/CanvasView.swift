@@ -12,8 +12,15 @@ final class CanvasView: NSView {
 
     // 当前工具状态（由编辑器工具栏更新）
     var tool: AnnotationTool = .arrow {
-        didSet { if tool != .select { selectedID = nil }; needsDisplay = true }
+        didSet {
+            if tool != .select { selectedID = nil }
+            if oldValue == .text, tool != .text { commitTextOverlayIfNeeded() }
+            needsDisplay = true
+        }
     }
+
+    /// 正在画布上输入标注文字
+    var isEditingText: Bool { textField != nil }
     var color: AnnotationColor = .red
     var lineWidth: CGFloat = 4
 
@@ -28,7 +35,8 @@ final class CanvasView: NSView {
     private var penPoints: [CGPoint] = []
     private var lastMovePoint: NSPoint?
     private var isMovingAnnotation = false
-    private var textOverlay: NSTextField?
+    private var textField: NSTextField?
+    private var textHost: NSView?
 
     init(baseImage: CGImage, canvasSize: CGSize) {
         self.baseImage = baseImage
@@ -69,13 +77,15 @@ final class CanvasView: NSView {
     // MARK: - 鼠标交互
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        commitTextOverlayIfNeeded()
+        if isEditingText {
+            commitTextOverlayIfNeeded()
+        }
         let point = convert(event.locationInWindow, from: nil)
 
         switch tool {
         case .text:
             placeTextOverlay(at: point)
+            return
         case .counter:
             let annotation = AnnotationFactory.make(tool: .counter, color: color, lineWidth: lineWidth,
                                               from: point, to: point, number: document.nextCounter)
@@ -89,8 +99,10 @@ final class CanvasView: NSView {
             }
             needsDisplay = true
         case .pen:
+            window?.makeFirstResponder(self)
             penPoints = [point]
         default:
+            window?.makeFirstResponder(self)
             dragStart = point
             draft = nil
         }
@@ -195,38 +207,105 @@ final class CanvasView: NSView {
     // MARK: - 文字输入
 
     private func placeTextOverlay(at point: CGPoint) {
-        let field = NSTextField()
-        field.font = NSFont.boldSystemFont(ofSize: AnnotationFactory.textFontSize(lineWidth: lineWidth))
+        commitTextOverlayIfNeeded()
+        guard let host = superview else { return }
+
+        let fontSize = AnnotationFactory.textFontSize(lineWidth: lineWidth)
+        let boxHeight = max(30, fontSize + 14)
+        let boxWidth: CGFloat = 240
+        var origin = convert(point, to: host)
+        origin.x = min(max(6, origin.x), max(6, host.bounds.width - boxWidth - 6))
+        origin.y = min(max(6, origin.y), max(6, host.bounds.height - boxHeight - 6))
+
+        let box = TextEditBox(frame: NSRect(origin: origin, size: NSSize(width: boxWidth, height: boxHeight)))
+        box.layer?.borderColor = color.nsColor.cgColor
+
+        let field = NSTextField(frame: box.bounds.insetBy(dx: 8, dy: 5))
+        field.font = NSFont.boldSystemFont(ofSize: fontSize)
         field.textColor = color.nsColor
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
+        field.placeholderString = L10n.text("输入标注文字", "Enter text")
         field.lineBreakMode = .byClipping
         field.cell?.wraps = false
         field.cell?.isScrollable = true
-        field.frame = NSRect(origin: point, size: NSSize(width: 320, height: 28))
+        field.delegate = self
         field.target = self
         field.action = #selector(commitTextOverlay(_:))
-        addSubview(field)
+        box.addSubview(field)
+        // 挂到编辑器内容视图上，避免被顶部工具栏挡住，也避开 flipped 画布对输入法的影响
+        host.addSubview(box, positioned: .above, relativeTo: nil)
+
+        textHost = box
+        textField = field
+
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(field)
-        textOverlay = field
     }
 
-    @objc private func commitTextOverlay(_ sender: Any?) {
+    @objc func commitTextOverlay(_ sender: Any?) {
         commitTextOverlayIfNeeded()
     }
 
-    private func commitTextOverlayIfNeeded() {
-        guard let field = textOverlay else { return }
-        textOverlay = nil
-        let string = field.stringValue
-        let anchor = field.frame.origin
-        field.removeFromSuperview()
+    func cancelTextOverlay() {
+        textField = nil
+        textHost?.removeFromSuperview()
+        textHost = nil
         window?.makeFirstResponder(self)
+    }
+
+    func commitTextOverlayIfNeeded() {
+        guard let field = textField else { return }
+        let string = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = textHost
+        textField = nil
+        textHost = nil
+
+        var anchor = CGPoint.zero
+        if let host, let superview {
+            let textOrigin = NSPoint(x: host.frame.minX + 8, y: host.frame.minY + 5)
+            anchor = convert(textOrigin, from: superview)
+        }
+        host?.removeFromSuperview()
+        window?.makeFirstResponder(self)
+
         if !string.isEmpty,
            let annotation = AnnotationFactory.make(tool: .text, color: color, lineWidth: lineWidth,
                                              from: anchor, to: anchor, text: string) {
             document.add(annotation)
         }
     }
+}
+
+extension CanvasView: NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            cancelTextOverlay()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            commitTextOverlayIfNeeded()
+            return true
+        }
+        return false
+    }
+}
+
+/// 标注文字输入框：不翻转坐标系，方便输入法和光标正常工作
+private final class TextEditBox: NSView {
+    override var isFlipped: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.94).cgColor
+        layer?.borderWidth = 1.5
+        layer?.cornerRadius = 5
+        layer?.masksToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been supported") }
 }

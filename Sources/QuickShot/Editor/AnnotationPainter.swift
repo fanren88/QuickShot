@@ -64,6 +64,9 @@ final class AnnotationPainter {
         switch annotation.kind {
         case .highlight(let rect):
             fillRect(rect, color: annotation.color, alpha: 0.35)
+        case .solidMask(let rect):
+            // 向外取整，避免边缘像素与底图混色。
+            fillRect(rect.integral, color: annotation.color, alpha: 1)
         case .mosaic(let rect):
             drawMosaic(rect: rect, color: annotation.color)
         case .arrow(let from, let to):

@@ -60,7 +60,7 @@ final class RecordingController {
         optionsView = nil
 
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("QuickShot-录屏-\(SaveService.dateFormatter.string(from: Date())).mp4")
+            .appendingPathComponent("QuickShot-recording-\(SaveService.dateFormatter.string(from: Date())).mp4")
         tempURL = url
 
         let recorder = ScreenRecorder()
@@ -79,7 +79,7 @@ final class RecordingController {
             } catch {
                 self.recorder = nil
                 self.tempURL = nil
-                Self.showAlert("无法开始录屏", error)
+                Self.showAlert(L10n.text("无法开始录屏", "Couldn’t start recording"), error)
             }
         }
     }
@@ -127,7 +127,7 @@ final class RecordingController {
                 }
             } catch {
                 recordingDidEnd()
-                Self.showAlert("录屏结束失败", error)
+                Self.showAlert(L10n.text("录屏结束失败", "Couldn’t finish recording"), error)
                 if let tempURL {
                     try? FileManager.default.removeItem(at: tempURL)
                 }
@@ -243,12 +243,12 @@ final class RecordingOptionsView: NSStackView {
 
         addView(BarStyles.separator(), in: .leading)
 
-        let cancelButton = BarStyles.actionButton(title: "取消")
+        let cancelButton = BarStyles.actionButton(title: L10n.text("取消", "Cancel"))
         cancelButton.target = self
         cancelButton.action = #selector(cancelTapped)
         addArrangedSubview(cancelButton)
 
-        let startButton = BarStyles.actionButton(title: "●  开始录制", primary: true)
+        let startButton = BarStyles.actionButton(title: L10n.text("●  开始录制", "●  Record"), primary: true)
         startButton.target = self
         startButton.action = #selector(startTapped)
         addArrangedSubview(startButton)
@@ -264,7 +264,7 @@ final class RecordingOptionsView: NSStackView {
 
     private func updateMicTitle() {
         BarStyles.applyTitle(to: micButton,
-                             text: micEnabled ? "🎙  麦克风：开" : "🎙  麦克风：关",
+                             text: micEnabled ? L10n.text("🎙  麦克风：开", "🎙  Mic on") : L10n.text("🎙  麦克风：关", "🎙  Mic off"),
                              primary: micEnabled)
     }
 
@@ -304,7 +304,7 @@ final class RecordingBarView: NSStackView {
         timeLabel.textColor = .white
         addArrangedSubview(timeLabel)
 
-        let stopButton = BarStyles.actionButton(title: "⏹  停止", primary: true)
+        let stopButton = BarStyles.actionButton(title: L10n.text("⏹  停止", "⏹  Stop"), primary: true)
         stopButton.target = self
         stopButton.action = #selector(stopTapped)
         addArrangedSubview(stopButton)

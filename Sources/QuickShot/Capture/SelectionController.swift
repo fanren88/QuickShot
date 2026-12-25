@@ -96,6 +96,8 @@ final class SelectionController {
             phase = .selected
             for window in overlays {
                 window.ignoresMouseEvents = true
+                // 遮罩不再抢键盘焦点，否则编辑器里无法输入标注文字
+                window.acceptsKey = false
                 (window.contentView as? SelectionView)?.needsDisplay = true
             }
             let rect = selectionRect
@@ -296,7 +298,9 @@ private extension CGRect {
 
 /// 冻结遮罩窗口：无边框、置顶、可成为 key window
 final class OverlayWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
+    /// 进入标注编辑后关掉，把键盘焦点交给编辑器
+    var acceptsKey = true
+    override var canBecomeKey: Bool { acceptsKey }
 
     init(contentView view: NSView) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),

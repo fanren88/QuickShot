@@ -16,7 +16,7 @@ enum CaptureError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noPermission:
-            return "QuickShot 需要「屏幕录制」权限才能截图。\n授权后请完全退出并重新打开 QuickShot。\n\n提示：如果开关已经打开，请先关闭再重新打开（应用更新后旧授权会失效）。"
+            return L10n.text("QuickShot 需要「屏幕录制」权限才能截图。\n授权后请完全退出并重新打开 QuickShot。\n\n提示：如果开关已经打开，请先关闭再重新打开（应用更新后旧授权会失效）。", "QuickShot needs Screen Recording access to take screenshots.\nAfter granting access, quit and reopen QuickShot.\n\nIf access is already enabled, try turning it off and on again.")
         }
     }
 }
@@ -132,10 +132,10 @@ enum CaptureEngine {
     static func presentPermissionAlert() {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "需要屏幕录制权限"
+        alert.messageText = L10n.text("需要屏幕录制权限", "Screen Recording Access Required")
         alert.informativeText = CaptureError.noPermission.errorDescription ?? ""
-        alert.addButton(withTitle: "打开系统设置")
-        alert.addButton(withTitle: "稍后")
+        alert.addButton(withTitle: L10n.text("打开系统设置", "Open System Settings"))
+        alert.addButton(withTitle: L10n.text("稍后", "Later"))
         if alert.runModal() == .alertFirstButtonReturn {
             NSWorkspace.shared.open(
                 URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)

@@ -11,21 +11,8 @@ enum AnnotationTool: String, CaseIterable {
     case text        // 文字
     case counter     // 序号
     case mosaic      // 马赛克
+    case solidMask   // 纯色遮挡
     case highlight   // 高亮
-
-    var symbolName: String {
-        switch self {
-        case .select: return "move"
-        case .arrow: return "arrow.up.right"
-        case .rectangle: return "rectangle"
-        case .ellipse: return "circle"
-        case .pen: return "scribble"
-        case .text: return "textformat"
-        case .counter: return "list.number"
-        case .mosaic: return "circle.grid.hex"
-        case .highlight: return "highlighter"
-        }
-    }
 }
 
 /// 单个标注（画布坐标：flipped，点单位）
@@ -39,6 +26,7 @@ struct Annotation: Identifiable {
         case text(string: String, anchor: CGPoint, fontSize: CGFloat)
         case counter(number: Int, anchor: CGPoint, fontSize: CGFloat)
         case mosaic(rect: CGRect)
+        case solidMask(rect: CGRect)
         case highlight(rect: CGRect)
     }
 
@@ -55,7 +43,8 @@ struct Annotation: Identifiable {
             return CGRect(x: min(from.x, to.x), y: min(from.y, to.y),
                            width: abs(to.x - from.x), height: abs(to.y - from.y))
                 .insetBy(dx: -pad, dy: -pad)
-        case .rectangle(let rect), .ellipse(let rect), .mosaic(let rect), .highlight(let rect):
+        case .rectangle(let rect), .ellipse(let rect), .mosaic(let rect),
+             .solidMask(let rect), .highlight(let rect):
             return rect.insetBy(dx: -pad, dy: -pad)
         case .pen(let points):
             guard let first = points.first else { return .zero }
@@ -93,6 +82,8 @@ struct Annotation: Identifiable {
             copy.kind = .counter(number: number, anchor: anchor.offset(delta), fontSize: fontSize)
         case .mosaic(let rect):
             copy.kind = .mosaic(rect: rect.offsetBy(delta: delta))
+        case .solidMask(let rect):
+            copy.kind = .solidMask(rect: rect.offsetBy(delta: delta))
         case .highlight(let rect):
             copy.kind = .highlight(rect: rect.offsetBy(delta: delta))
         }
@@ -190,6 +181,9 @@ enum AnnotationFactory {
         case .mosaic:
             guard rect.width > 3, rect.height > 3 else { return nil }
             return Annotation(color: color, lineWidth: lineWidth, kind: .mosaic(rect: rect))
+        case .solidMask:
+            guard rect.width > 3, rect.height > 3 else { return nil }
+            return Annotation(color: color, lineWidth: lineWidth, kind: .solidMask(rect: rect))
         case .highlight:
             guard rect.width > 3, rect.height > 3 else { return nil }
             return Annotation(color: color, lineWidth: lineWidth, kind: .highlight(rect: rect))

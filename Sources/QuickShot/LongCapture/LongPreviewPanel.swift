@@ -21,7 +21,7 @@ final class LongPreviewPanelController {
                             styleMask: [.titled, .closable, .resizable, .utilityWindow],
                             backing: .buffered,
                             defer: false)
-        panel.title = "滚动长截图预览"
+        panel.title = L10n.text("滚动长截图预览", "Scrolling Capture Preview")
         panel.level = .floating
         panel.hidesOnDeactivate = false
 
@@ -41,13 +41,13 @@ final class LongPreviewPanelController {
         scroll.documentView = document
         content.addSubview(scroll)
 
-        let copyButton = BarStyles.actionButton(title: "复制全部", primary: true)
+        let copyButton = BarStyles.actionButton(title: L10n.text("复制全部", "Copy All"), primary: true)
         copyButton.frame = NSRect(x: 16, y: 14, width: 120, height: 30)
         copyButton.target = self
         copyButton.action = #selector(copyTapped)
         content.addSubview(copyButton)
 
-        let saveButton = BarStyles.actionButton(title: "保存 PNG")
+        let saveButton = BarStyles.actionButton(title: L10n.text("保存 PNG", "Save PNG"))
         saveButton.frame = NSRect(x: 148, y: 14, width: 110, height: 30)
         saveButton.target = self
         saveButton.action = #selector(saveTapped)

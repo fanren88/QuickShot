@@ -160,7 +160,7 @@ final class LongCaptureBarView: NSStackView {
     var onFinish: (() -> Void)?
     var onCancel: (() -> Void)?
 
-    private let statusLabel = NSTextField(labelWithString: "已拼接 0 px")
+    private let statusLabel = NSTextField(labelWithString: L10n.text("已拼接 0 px", "Captured 0 px"))
 
     init() {
         super.init(frame: .zero)
@@ -175,12 +175,12 @@ final class LongCaptureBarView: NSStackView {
         statusLabel.widthAnchor.constraint(equalToConstant: 210).isActive = true
         addArrangedSubview(statusLabel)
 
-        let cancelButton = BarStyles.actionButton(title: "取消")
+        let cancelButton = BarStyles.actionButton(title: L10n.text("取消", "Cancel"))
         cancelButton.target = self
         cancelButton.action = #selector(cancelTapped)
         addArrangedSubview(cancelButton)
 
-        let finishButton = BarStyles.actionButton(title: "✓  完成", primary: true)
+        let finishButton = BarStyles.actionButton(title: L10n.text("✓  完成", "✓  Done"), primary: true)
         finishButton.target = self
         finishButton.action = #selector(finishTapped)
         addArrangedSubview(finishButton)
@@ -191,8 +191,8 @@ final class LongCaptureBarView: NSStackView {
 
     func update(height: Int, warning: Bool) {
         statusLabel.stringValue = warning
-            ? "已拼接 \(height) px · 请放慢滚动"
-            : "已拼接 \(height) px"
+            ? L10n.text("已拼接 \(height) px · 请放慢滚动", "\(height) px · Scroll more slowly")
+            : L10n.text("已拼接 \(height) px", "Captured \(height) px")
     }
 
     @objc private func finishTapped() { onFinish?() }
