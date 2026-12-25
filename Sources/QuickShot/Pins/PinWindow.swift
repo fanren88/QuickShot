@@ -53,6 +53,8 @@ final class PinWindow: NSWindow {
                     styleMask: [.borderless],
                     backing: .buffered,
                     defer: false)
+        // PinManager 持有窗口，关闭后由 ARC 释放，避免 AppKit 再释放一次。
+        isReleasedWhenClosed = false
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
